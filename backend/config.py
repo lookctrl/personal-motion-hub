@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = Path(os.environ.get("PMH_DATA_DIR", ROOT / "data")).expanduser().resolve()
+DB_PATH = DATA_DIR / "motion_hub.sqlite3"
+
+UPSTREAM_DIR = DATA_DIR / "upstream"
+REMOCN_DIR = UPSTREAM_DIR / "remocn"
+REMOCN_THUMB_DIR = REMOCN_DIR / "thumbs"
+SHOTCRAFT_DIR = UPSTREAM_DIR / "shotcraft"
+SHOTCRAFT_MEDIA_DIR = SHOTCRAFT_DIR / "media"
+SHOTCRAFT_POSTER_DIR = SHOTCRAFT_DIR / "posters"
+SHOTCRAFT_SOURCE_DIR = SHOTCRAFT_DIR / "sources"
+
+LIBRARY_DIR = DATA_DIR / "library"
+COLLECTED_DIR = DATA_DIR / "collected"
+COLLECTED_ORIGINAL_DIR = COLLECTED_DIR / "originals"
+COLLECTED_PROXY_DIR = COLLECTED_DIR / "proxies"
+COLLECTED_COVER_DIR = COLLECTED_DIR / "covers"
+COLLECTED_FRAME_DIR = COLLECTED_DIR / "frames"
+WORKS_DIR = DATA_DIR / "works"
+WORKS_ORIGINAL_DIR = WORKS_DIR / "originals"
+WORKS_PROXY_DIR = WORKS_DIR / "proxies"
+WORKS_COVER_DIR = WORKS_DIR / "covers"
+MODEL_DIR = DATA_DIR / "models" / "multilingual-e5-small"
+TMP_DIR = DATA_DIR / "tmp"
+CONFIG_DIR = DATA_DIR / "config"
+COOKIE_FILE = CONFIG_DIR / "cookies.txt"
+
+HOST = os.environ.get("PMH_HOST", "127.0.0.1")
+PORT = int(os.environ.get("PMH_PORT", "4780"))
+
+REMOCN_COMMIT = "7a7e03f67858f1959d5d404eada792ccca212bd1"
+REMOCN_DOCS_URL = "https://remocn.dev"
+REMOCN_LICENSE_URL = (
+    f"https://github.com/Remocn/remocn/blob/{REMOCN_COMMIT}/LICENSE"
+)
+SHOTCRAFT_COMMIT = "71d8bb7baa8c06a1bf74e2b6b6ce25169f314dc1"
+SHOTCRAFT_REPO = "Vincentwei1021/video-shotcraft"
+SHOTCRAFT_LICENSE_URL = (
+    f"https://github.com/{SHOTCRAFT_REPO}/blob/{SHOTCRAFT_COMMIT}/LICENSE"
+)
+SHOTCRAFT_MEDIA_ZIP_URL = (
+    f"https://github.com/{SHOTCRAFT_REPO}/releases/download/gallery-media/gallery-media.zip"
+)
+
+ALL_DIRS = [
+    DATA_DIR,
+    UPSTREAM_DIR,
+    REMOCN_DIR,
+    REMOCN_THUMB_DIR,
+    SHOTCRAFT_DIR,
+    SHOTCRAFT_MEDIA_DIR,
+    SHOTCRAFT_POSTER_DIR,
+    SHOTCRAFT_SOURCE_DIR,
+    LIBRARY_DIR,
+    COLLECTED_ORIGINAL_DIR,
+    COLLECTED_PROXY_DIR,
+    COLLECTED_COVER_DIR,
+    COLLECTED_FRAME_DIR,
+    WORKS_ORIGINAL_DIR,
+    WORKS_PROXY_DIR,
+    WORKS_COVER_DIR,
+    MODEL_DIR,
+    TMP_DIR,
+    CONFIG_DIR,
+]
+
+
+def ensure_dirs() -> None:
+    for directory in ALL_DIRS:
+        directory.mkdir(parents=True, exist_ok=True)
