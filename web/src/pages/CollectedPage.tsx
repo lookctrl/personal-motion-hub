@@ -291,7 +291,7 @@ export function CollectedPage() {
       setBrowser(current.browser || "chrome");
       setCookieText("");
     } catch (err) {
-      toast(err instanceof Error ? err.message : "加载下载设置失败", "error");
+      toast(err instanceof Error ? err.message : "加载 Cookie 设置失败", "error");
     }
   };
 
@@ -326,7 +326,7 @@ export function CollectedPage() {
           <h1>优秀视频集</h1>
         </div>
         <div className="head-actions">
-          <button className="btn secondary" type="button" onClick={() => void openSettings()}><Settings2 size={15} /> 下载设置</button>
+          <button className="btn secondary" type="button" onClick={() => void openSettings()}><Settings2 size={15} /> Cookie 设置</button>
         </div>
       </header>
 
@@ -492,7 +492,7 @@ export function CollectedPage() {
         ) : null}
       </Drawer>
 
-      <Modal open={settingsOpen} onClose={() => setSettingsOpen(false)} title="下载设置" width={560}>
+      <Modal open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Cookie 设置" width={560}>
         <div className="settings-form">
           <label className={`radio-card ${cookieMode === "none" ? "selected" : ""}`}>
             <input type="radio" name="cookieMode" value="none" checked={cookieMode === "none"} onChange={() => setCookieMode("none")} />

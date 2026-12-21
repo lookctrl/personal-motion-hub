@@ -345,7 +345,7 @@ class DownloadManager:
             message = message[-900:]
         lower = message.lower()
         if "cookie" in lower or "login" in lower or "sign in" in lower:
-            message = "解析失败，可能需要在本机设置中导入抖音 Cookie。" + message[-420:]
+            message = "解析失败，请在「优秀视频集 → Cookie 设置」中配置抖音 Cookie。" + message[-420:]
         self._update(job_id, status="failed", stage="失败", message=message, updated_at=now_iso())
         if row:
             log_activity(
