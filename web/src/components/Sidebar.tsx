@@ -13,18 +13,17 @@ import {
   Sun,
 } from "lucide-react";
 import { api } from "../api";
+import { prefersReducedMotion } from "../motion";
 import { MOTION_TOKENS } from "../motionTokens";
 import { useTheme, type ThemeMode } from "../theme";
+import { warmThemeBand } from "../themeBand";
 import type { Overview } from "../types";
+import { MotionNavPill } from "./MotionNavPill";
 
 type NavAnimation = ReturnType<typeof animate>;
 type PlateRect = { x: number; y: number; width: number; height: number };
 
 const HOVER_PILL_OPACITY = 0.08;
-
-function prefersReducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
 
 function measureItem(item: HTMLElement): PlateRect {
   const parent = item.parentElement;
@@ -300,24 +299,23 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
         </div>
       </div>
 
-      <div className="theme-switch" role="group" aria-label="主题模式">
-        {themeOptions.map((option) => {
+      <MotionNavPill
+        className="theme-switch"
+        ariaLabel="主题模式"
+        value={mode}
+        onChange={setMode}
+        onIntent={warmThemeBand}
+        elastic={false}
+        items={themeOptions.map((option) => {
           const Icon = option.icon;
-          return (
-            <button
-              key={option.mode}
-              type="button"
-              title={option.label}
-              aria-label={option.label}
-              aria-pressed={mode === option.mode}
-              className={mode === option.mode ? "active" : ""}
-              onClick={() => setMode(option.mode)}
-            >
-              <Icon size={15} />
-            </button>
-          );
+          return {
+            value: option.mode,
+            label: option.label,
+            title: option.label,
+            content: <Icon size={15} />,
+          };
         })}
-      </div>
+      />
     </aside>
   );
 }

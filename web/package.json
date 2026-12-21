@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
-    "build": "tsc -b && vite build",
+    "build": "pnpm build:theme-band && tsc -b && vite build",
+    "build:theme-band": "esbuild vendor/liquid-glass-theme-band/lib/liquid-glass/theme-turn.ts --bundle --format=esm --target=es2020 --minify --outfile=public/vendor/liquid-glass-theme-band/theme-turn.mjs",
     "typecheck": "tsc -b",
     "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
@@ -20,6 +21,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.28.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.5"
   }

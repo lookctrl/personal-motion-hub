@@ -1,30 +1,56 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { animate, createSpring, createTimeline, stagger } from "animejs";
 import {
   ArrowUpRight,
   Check,
-  ChevronDown,
   CirclePlus,
-  CloudDownload,
-  Code2,
-  Filter,
   FolderCheck,
   Layers3,
   LoaderCircle,
   MinusCircle,
   RefreshCw,
   Search,
-  Sparkles,
   X,
 } from "lucide-react";
 import { api, notifyDataChanged } from "../api";
+import { playBookmarkBurst } from "../components/BookmarkBurst";
+import { DetailLayout } from "../components/DetailLayout";
 import { Drawer } from "../components/Drawer";
+import { MotionFilterDropdown, type MotionFilterOption } from "../components/MotionFilterDropdown";
+import { MotionNavPill } from "../components/MotionNavPill";
+import { MotionStagger } from "../components/MotionStagger";
 import { MotionPreview } from "../components/MotionPreview";
 import { useToast } from "../components/Toast";
+import { clearMotionStyles, prefersReducedMotion } from "../motion";
+import { MOTION_TOKENS } from "../motionTokens";
 import type { Motion, MotionFacets, SyncState } from "../types";
 import { formatDuration, sourceLabel, useDebounced } from "../utils";
 
 type StatusFilter = "all" | "candidate" | "adopted";
+type FilterKey = "source" | "category" | "vibe";
+type SearchAnimation = ReturnType<typeof createTimeline>;
+
+const SEARCH_SUGGESTIONS = [
+  "文字从模糊变清晰",
+  "镜头推近转场",
+  "卡片翻面展开",
+  "数据图表增长",
+  "粒子消散",
+  "Logo 描边出现",
+] as const;
+
+const VIBE_ORDER = ["premium", "tech", "clean", "playful", "editorial", "cinematic", "social", "motion-graphics"] as const;
+const VIBE_LABELS: Record<string, string> = {
+  premium: "高级质感",
+  tech: "科技理性",
+  clean: "干净克制",
+  playful: "俏皮活力",
+  editorial: "编辑设计",
+  cinematic: "电影感",
+  social: "社媒传播",
+  "motion-graphics": "动态图形",
+};
 
 function SourceBadge({ source }: { source: string }) {
   return <span className={`source-badge source-${source}`}>{sourceLabel(source)}</span>;
@@ -38,8 +64,8 @@ function MotionCard({
 }: {
   motion: Motion;
   busy: boolean;
-  onOpen: (motion: Motion) => void;
-  onToggleAdopt: (motion: Motion) => void;
+  onOpen: (motion: Motion, origin: HTMLElement) => void;
+  onToggleAdopt: (motion: Motion, trigger: HTMLButtonElement) => void;
 }) {
   const adopted = motion.status === "adopted";
   return (
@@ -47,9 +73,12 @@ function MotionCard({
       className={`motion-card ${adopted ? "is-adopted" : ""}`}
       tabIndex={0}
       role="button"
-      onClick={() => onOpen(motion)}
+      onClick={(event) => onOpen(motion, event.currentTarget)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") onOpen(motion);
+        if (event.key === "Enter") {
+          event.preventDefault();
+          onOpen(motion, event.currentTarget);
+        }
       }}
     >
       <div className="motion-thumb">
@@ -78,7 +107,7 @@ function MotionCard({
             title={adopted ? "从正式库移除" : "收录到正式库"}
             onClick={(event) => {
               event.stopPropagation();
-              onToggleAdopt(motion);
+              onToggleAdopt(motion, event.currentTarget);
             }}
           >
             {busy ? <LoaderCircle className="spin" size={15} /> : adopted ? <Check size={15} /> : <CirclePlus size={16} />}
@@ -91,7 +120,7 @@ function MotionCard({
 
 function DetailBlock({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="detail-block">
+    <section className="detail-block" data-detail-item>
       <h4>{title}</h4>
       <div className="detail-block-body">{children}</div>
     </section>
@@ -120,12 +149,42 @@ export function MotionsPage() {
   const [busyId, setBusyId] = useState("");
   const [sync, setSync] = useState<SyncState | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [searchFocused, setSearchFocused] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [openFilter, setOpenFilter] = useState<FilterKey | null>(null);
   const { toast } = useToast();
   const listRequest = useRef(0);
+  const detailOriginRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchPopoverRef = useRef<HTMLDivElement>(null);
+  const searchTimelineRef = useRef<SearchAnimation | null>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const resultsAnimRef = useRef<ReturnType<typeof animate> | null>(null);
   const limit = 24;
 
+  const playStatusContent = useCallback(() => {
+    const stage = resultsRef.current;
+    if (!stage || prefersReducedMotion()) return;
+    resultsAnimRef.current?.cancel();
+    resultsAnimRef.current = animate(stage, {
+      opacity: [0.35, 1],
+      y: [8, 0],
+      duration: 260,
+      ease: "outCubic",
+      onComplete: () => {
+        stage.style.removeProperty("opacity");
+        stage.style.removeProperty("transform");
+        resultsAnimRef.current = null;
+      },
+    });
+  }, []);
+
+  useEffect(() => () => {
+    resultsAnimRef.current?.cancel();
+    resultsAnimRef.current = null;
+  }, []);
+
   const setStatus = (next: StatusFilter) => {
+    if (next !== status) playStatusContent();
     setStatusState(next);
     const params = new URLSearchParams(searchParams);
     if (next === "all") params.delete("status");
@@ -145,6 +204,102 @@ export function MotionsPage() {
     void refreshFacets();
     api.motions.syncStatus().then(setSync).catch(() => undefined);
   }, [refreshFacets]);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!target.closest(".motion-search-dock")) setSearchOpen(false);
+      if (!target.closest(".filter-dropdown")) setOpenFilter(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (document.activeElement === searchInputRef.current) searchInputRef.current?.blur();
+        setSearchOpen(false);
+        setOpenFilter(null);
+        return;
+      }
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.matches("input, textarea, select") || target.isContentEditable)) return;
+      if (document.querySelector(".drawer-layer, .modal-layer, .command-layer")) return;
+      event.preventDefault();
+      searchInputRef.current?.focus();
+      setOpenFilter(null);
+      setSearchOpen(true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!searchOpen) return;
+    const panel = searchPopoverRef.current;
+    if (!panel) return;
+    searchTimelineRef.current?.cancel();
+    const sections = Array.from(panel.querySelectorAll<HTMLElement>("[data-search-section]"));
+    const chips = Array.from(panel.querySelectorAll<HTMLElement>("[data-search-chip]"));
+
+    if (prefersReducedMotion()) {
+      clearMotionStyles([panel, ...sections, ...chips]);
+      return;
+    }
+
+    panel.style.opacity = "0";
+    panel.style.transform = "translateY(-12px) scale(0.98)";
+    sections.forEach((section) => {
+      section.style.opacity = "0";
+      section.style.transform = "translateY(6px)";
+    });
+    chips.forEach((chip) => {
+      chip.style.opacity = "0";
+      chip.style.transform = "translateY(8px) scale(0.96)";
+    });
+
+    const timeline = createTimeline();
+    timeline.add(
+      panel,
+      {
+        opacity: [0, 1],
+        y: [-12, 0],
+        scale: [0.98, 1],
+        ease: createSpring(MOTION_TOKENS.surfaceSpring),
+      },
+      0,
+    );
+    if (sections.length) {
+      timeline.add(
+        sections,
+        { opacity: [0, 1], y: [6, 0], delay: stagger(36), duration: 220, ease: "outCubic" },
+        45,
+      );
+    }
+    if (chips.length) {
+      const step = Math.min(24, 320 / Math.max(1, chips.length - 1));
+      timeline.add(
+        chips,
+        {
+          opacity: [0, 1],
+          y: [8, 0],
+          scale: [0.96, 1],
+          delay: stagger(step),
+          duration: 220,
+          ease: "outCubic",
+        },
+        85,
+      );
+    }
+    searchTimelineRef.current = timeline;
+    return () => {
+      timeline.cancel();
+      if (searchTimelineRef.current === timeline) searchTimelineRef.current = null;
+    };
+  }, [searchOpen]);
 
   useEffect(() => {
     let alive = true;
@@ -207,7 +362,8 @@ export function MotionsPage() {
     }
   };
 
-  const openDetail = async (motion: Motion) => {
+  const openDetail = async (motion: Motion, origin: HTMLElement) => {
+    detailOriginRef.current = origin;
     setDetail(motion);
     setDetailLoading(true);
     try {
@@ -220,7 +376,7 @@ export function MotionsPage() {
     }
   };
 
-  const toggleAdopt = async (motion: Motion) => {
+  const toggleAdopt = async (motion: Motion, trigger?: HTMLElement | null) => {
     if (busyId) return;
     const adopted = motion.status === "adopted";
     setBusyId(motion.id);
@@ -228,7 +384,10 @@ export function MotionsPage() {
       const updated = adopted ? await api.motions.unadopt(motion.id) : await api.motions.adopt(motion.id);
       setItems((current) => current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
       setDetail((current) => (current?.id === updated.id ? updated : current));
-          toast(adopted ? `已移除：${updated.title}` : `已收录：${updated.title}`, "success");
+      if (!adopted) {
+        window.requestAnimationFrame(() => playBookmarkBurst(trigger ?? null));
+      }
+      toast(adopted ? `已移除：${updated.title}` : `已收录：${updated.title}`, "success");
       await refreshFacets();
       notifyDataChanged();
       setRefreshTick((value) => value + 1);
@@ -264,11 +423,45 @@ export function MotionsPage() {
     }
   };
 
-  const categoryOptions = useMemo(() => {
+  const categoryOptions = useMemo<MotionFilterOption[]>(() => {
     if (!facets) return [];
-    return facets.categories.filter((entry) => !source || entry.source === source);
+    const grouped = new Map<string, MotionFilterOption>();
+    for (const entry of facets.categories) {
+      if (source && entry.source !== source) continue;
+      const current = grouped.get(entry.key);
+      if (current) current.count = (current.count ?? 0) + entry.count;
+      else grouped.set(entry.key, { value: entry.key, label: entry.label, count: entry.count });
+    }
+    return Array.from(grouped.values()).sort(
+      (left, right) => (right.count ?? 0) - (left.count ?? 0) || left.label.localeCompare(right.label, "zh-CN"),
+    );
   }, [facets, source]);
 
+  const sourceFilterOptions = useMemo<MotionFilterOption[]>(() => [
+    { value: "", label: "全部来源" },
+    ...(facets?.sources.map((entry) => ({
+      value: entry.key,
+      label: sourceLabel(entry.key),
+    })) ?? []),
+  ], [facets]);
+
+  const categoryFilterOptions = useMemo<MotionFilterOption[]>(() => [
+    { value: "", label: "全部分类" },
+    ...categoryOptions.map((entry) => ({ value: entry.value, label: entry.label })),
+  ], [categoryOptions]);
+
+  const vibeFilterOptions = useMemo<MotionFilterOption[]>(() => {
+    const counts = new Map((facets?.vibes ?? []).map((entry) => [entry.key, entry.count]));
+    return [
+      { value: "", label: "全部气质" },
+      ...VIBE_ORDER.filter((key) => counts.has(key)).map((key) => ({
+        value: key,
+        label: VIBE_LABELS[key] ?? key,
+      })),
+    ];
+  }, [facets]);
+
+  const quickCategories = categoryOptions.slice(0, 8);
   const activeFilterCount = [source, category, vibe, query.trim(), status !== "all" ? status : ""].filter(Boolean).length;
   const clearFilters = () => {
     setQuery("");
@@ -276,6 +469,9 @@ export function MotionsPage() {
     setCategory("");
     setVibe("");
     setStatus("all");
+    setSearchOpen(false);
+    setOpenFilter(null);
+    searchInputRef.current?.blur();
   };
 
   return (
@@ -300,155 +496,271 @@ export function MotionsPage() {
         </div>
       ) : null}
 
-      <section className="library-toolbar panel">
-        <div className="search-hero">
-          <Search size={18} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setSearchFocused(false)}
-            placeholder="描述动作，例如：大字从模糊变清晰"
-            aria-label="搜索动效素材"
-          />
-          {query ? (
-            <button type="button" className="icon-button ghost tiny" onClick={() => setQuery("")} aria-label="清空搜索">
-              <X size={15} />
-            </button>
-          ) : (
-            <span className="semantic-tag"><Sparkles size={13} /> 本机语义检索</span>
-          )}
-        </div>
-        <div className="toolbar-row">
-          <div className="segmented-tabs" role="tablist" aria-label="素材状态">
-            <button type="button" className={status === "all" ? "active" : ""} onClick={() => setStatus("all")}>
-              全部 <span>{facets?.total ?? "—"}</span>
-            </button>
-            <button type="button" className={status === "candidate" ? "active" : ""} onClick={() => setStatus("candidate")}>
-              候选池 <span>{facets?.candidate ?? "—"}</span>
-            </button>
-            <button type="button" className={status === "adopted" ? "active" : ""} onClick={() => setStatus("adopted")}>
-              正式库 <span>{facets?.adopted ?? "—"}</span>
-            </button>
+      <section className="motion-discovery">
+        <div className={`motion-search-dock ${searchOpen ? "is-open" : ""}`}>
+          <div className="motion-search-field" onClick={() => setSearchOpen(true)}>
+            <Search size={20} aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onFocus={() => {
+                setOpenFilter(null);
+                setSearchOpen(true);
+              }}
+              placeholder="搜索动效、动作描述或使用场景"
+              aria-label="搜索动效素材"
+              aria-expanded={searchOpen}
+              aria-controls="motion-search-popover"
+            />
+            {query ? (
+              <button
+                type="button"
+                className="motion-search-clear"
+                onClick={() => {
+                  setQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                aria-label="清空搜索"
+              >
+                <X size={16} />
+              </button>
+            ) : (
+              <kbd className="motion-search-key">/</kbd>
+            )}
           </div>
-          <div className="filter-selects">
-            <div className="select-wrap">
-              <Filter size={14} />
-              <select value={source} onChange={(event) => { setSource(event.target.value); setCategory(""); }} aria-label="来源库">
-                <option value="">全部来源</option>
-                <option value="remocn">Remocn · 925</option>
-                <option value="shotcraft">video-shotcraft · 150</option>
-              </select>
-              <ChevronDown size={14} />
+
+          {searchOpen ? (
+            <div ref={searchPopoverRef} id="motion-search-popover" className="motion-search-popover">
+              <div className="search-popover-section" data-search-section>
+                <div className="search-popover-label">
+                  <span>{query.trim() ? "继续缩小范围" : "你可以这样搜"}</span>
+                </div>
+                <div className="search-chip-row">
+                  {SEARCH_SUGGESTIONS.map((suggestion) => (
+                    <button
+                      key={suggestion}
+                      type="button"
+                      data-search-chip
+                      className={`search-suggestion-chip ${query === suggestion ? "is-selected" : ""}`}
+                      onClick={() => {
+                        setQuery(suggestion);
+                        setSearchOpen(false);
+                        searchInputRef.current?.blur();
+                      }}
+                    >
+                      {suggestion}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="search-popover-section" data-search-section>
+                <div className="search-popover-label">
+                  <span>按分类快速定位</span>
+                </div>
+                <div className="search-chip-row">
+                  {quickCategories.length > 0 ? quickCategories.map((entry) => (
+                    <button
+                      key={entry.value}
+                      type="button"
+                      data-search-chip
+                      className={`search-suggestion-chip search-category-chip ${category === entry.value ? "is-selected" : ""}`}
+                      onClick={() => {
+                        setCategory(entry.value);
+                        setSearchOpen(false);
+                        searchInputRef.current?.blur();
+                      }}
+                    >
+                      <span>{entry.label}</span>
+                    </button>
+                  )) : <span className="search-popover-empty">正在读取分类目录...</span>}
+                </div>
+              </div>
+
+              <div className="search-popover-footer">
+                <span>本机语义检索 · 可直接描述动作、节奏或使用场景</span>
+                <kbd>Esc</kbd>
+              </div>
             </div>
-            <div className="select-wrap">
-              <select value={category} onChange={(event) => setCategory(event.target.value)} aria-label="素材分类">
-                <option value="">全部分类</option>
-                {categoryOptions.map((entry) => (
-                  <option key={`${entry.source}-${entry.key}`} value={entry.key}>
-                    {source ? entry.label : `${sourceLabel(entry.source)} · ${entry.label}`} ({entry.count})
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={14} />
-            </div>
-            <div className="select-wrap">
-              <select value={vibe} onChange={(event) => setVibe(event.target.value)} aria-label="气质">
-                <option value="">全部气质</option>
-                {facets?.vibes.filter((entry) => ["premium", "tech", "clean", "playful", "editorial", "cinematic", "social", "motion-graphics"].includes(entry.key)).map((entry) => (
-                  <option key={entry.key} value={entry.key}>{entry.key} ({entry.count})</option>
-                ))}
-              </select>
-              <ChevronDown size={14} />
-            </div>
+          ) : null}
+        </div>
+
+        <div className="motion-toolbar-row">
+          <MotionNavPill
+            className="category-switch"
+            ariaLabel="素材状态"
+            value={status}
+            onChange={setStatus}
+            items={[
+              {
+                value: "all",
+                label: "全部素材",
+                content: <>全部素材 <span>{facets?.total ?? "—"}</span></>,
+              },
+              {
+                value: "candidate",
+                label: "候选池",
+                content: <>候选池 <span>{facets?.candidate ?? "—"}</span></>,
+              },
+              {
+                value: "adopted",
+                label: "正式库",
+                content: <>正式库 <span>{facets?.adopted ?? "—"}</span></>,
+              },
+            ]}
+          />
+
+          <div className="motion-filter-group">
+            <MotionFilterDropdown
+              label="来源"
+              hint="按上游素材库筛选"
+              value={source}
+              options={sourceFilterOptions}
+              open={openFilter === "source"}
+              onToggle={() => {
+                setSearchOpen(false);
+                setOpenFilter((current) => current === "source" ? null : "source");
+              }}
+              onClose={() => setOpenFilter(null)}
+              onChange={(next) => {
+                setSource(next);
+                setCategory("");
+              }}
+            />
+            <MotionFilterDropdown
+              label="分类"
+              hint="按动效类型或画面用途筛选"
+              value={category}
+              options={categoryFilterOptions}
+              open={openFilter === "category"}
+              onToggle={() => {
+                setSearchOpen(false);
+                setOpenFilter((current) => current === "category" ? null : "category");
+              }}
+              onClose={() => setOpenFilter(null)}
+              onChange={setCategory}
+            />
+            <MotionFilterDropdown
+              label="气质"
+              hint="按整体节奏与视觉气质筛选"
+              value={vibe}
+              options={vibeFilterOptions}
+              open={openFilter === "vibe"}
+              align="right"
+              onToggle={() => {
+                setSearchOpen(false);
+                setOpenFilter((current) => current === "vibe" ? null : "vibe");
+              }}
+              onClose={() => setOpenFilter(null)}
+              onChange={setVibe}
+            />
+          </div>
+
+          <div className="motion-toolbar-end">
             {activeFilterCount > 0 ? (
-              <button type="button" className="clear-filters" onClick={clearFilters}>清除筛选 {activeFilterCount}</button>
+              <button type="button" className="filter-reset" onClick={clearFilters}>
+                <X size={13} /> 重置
+              </button>
             ) : null}
+            <span className="library-total" aria-live="polite">
+              <strong>{loading ? "—" : total.toLocaleString("zh-CN")}</strong>
+              <span>条</span>
+            </span>
           </div>
         </div>
       </section>
 
-      <div className="results-bar">
-        <span>{loading ? "加载中..." : `${total} 条`}</span>
+      <div ref={resultsRef} className="motion-results-stage">
+        {error ? (
+          <div className="inline-error"><strong>无法加载素材</strong><span>{error}</span><button className="btn secondary" type="button" onClick={() => setRefreshTick((value) => value + 1)}>重试</button></div>
+        ) : null}
+
+        {loading ? (
+          <div className="motion-grid">
+            {Array.from({ length: 8 }).map((_, index) => <div className="motion-card skeleton-card" key={index}><div className="skeleton-thumb shimmer" /><div className="skeleton-lines"><i className="shimmer" /><i className="short shimmer" /><i className="shimmer" /></div></div>)}
+          </div>
+        ) : items.length === 0 ? (
+          <div className="empty-panel">
+            <span className="empty-icon"><Layers3 size={26} /></span>
+            <h3>{status === "adopted" && !query && !source && !category ? "正式库为空" : "无匹配素材"}</h3>
+            <div className="empty-actions">
+              {status === "adopted" ? <button className="btn primary" type="button" onClick={() => setStatus("candidate")}>去候选池</button> : null}
+              {activeFilterCount > 0 ? <button className="btn secondary" type="button" onClick={clearFilters}>清除筛选</button> : null}
+            </div>
+          </div>
+        ) : (
+          <>
+            <MotionStagger className="motion-grid">
+              {items.map((motion) => (
+                <MotionCard
+                  key={motion.id}
+                  motion={motion}
+                  busy={busyId === motion.id}
+                  onOpen={(item, origin) => void openDetail(item, origin)}
+                  onToggleAdopt={(item, trigger) => void toggleAdopt(item, trigger)}
+                />
+              ))}
+            </MotionStagger>
+            {items.length < total ? (
+              <div className="load-more-row">
+                <button className="btn secondary" type="button" onClick={() => void loadMore()} disabled={loadingMore}>
+                  {loadingMore ? <LoaderCircle className="spin" size={15} /> : null}
+                  {loadingMore ? "加载中" : `加载更多 · 还剩 ${total - items.length} 条`}
+                </button>
+              </div>
+            ) : null}
+          </>
+        )}
       </div>
 
-      {error ? (
-        <div className="inline-error"><strong>无法加载素材</strong><span>{error}</span><button className="btn secondary" type="button" onClick={() => setRefreshTick((value) => value + 1)}>重试</button></div>
-      ) : null}
-
-      {loading ? (
-        <div className="motion-grid">
-          {Array.from({ length: 8 }).map((_, index) => <div className="motion-card skeleton-card" key={index}><div className="skeleton-thumb shimmer" /><div className="skeleton-lines"><i className="shimmer" /><i className="short shimmer" /><i className="shimmer" /></div></div>)}
-        </div>
-      ) : items.length === 0 ? (
-        <div className="empty-panel">
-          <span className="empty-icon"><Layers3 size={26} /></span>
-          <h3>{status === "adopted" && !query && !source && !category ? "正式库为空" : "无匹配素材"}</h3>
-          <div className="empty-actions">
-            {status === "adopted" ? <button className="btn primary" type="button" onClick={() => setStatus("candidate")}>去候选池</button> : null}
-            {activeFilterCount > 0 ? <button className="btn secondary" type="button" onClick={clearFilters}>清除筛选</button> : null}
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="motion-grid">
-            {items.map((motion) => (
-              <MotionCard
-                key={motion.id}
-                motion={motion}
-                busy={busyId === motion.id}
-                onOpen={(item) => void openDetail(item)}
-                onToggleAdopt={(item) => void toggleAdopt(item)}
-              />
-            ))}
-          </div>
-          {items.length < total ? (
-            <div className="load-more-row">
-              <button className="btn secondary" type="button" onClick={() => void loadMore()} disabled={loadingMore}>
-                {loadingMore ? <LoaderCircle className="spin" size={15} /> : null}
-                {loadingMore ? "加载中" : `加载更多 · 还剩 ${total - items.length} 条`}
-              </button>
-            </div>
-          ) : null}
-        </>
-      )}
-
-      <Drawer open={Boolean(detail)} onClose={() => setDetail(null)} width="wide">
+      <Drawer
+        open={Boolean(detail)}
+        onClose={() => setDetail(null)}
+        width="wide"
+        originRef={detailOriginRef}
+      >
         {detail ? (
-          <div className="motion-detail">
-            <div className="detail-preview">
-              <MotionPreview motion={detail} controls autoPlay className="detail-media" />
-            </div>
-            <div className="detail-heading">
-              <div className="detail-badges">
-                <SourceBadge source={detail.source} />
-                <span className="category-pill">{detail.categoryLabel || detail.category}</span>
-                {detail.status === "adopted" ? <span className="adopted-chip"><Check size={12} /> 正式库</span> : <span className="candidate-chip">候选素材</span>}
-                {detailLoading ? <LoaderCircle className="spin" size={14} /> : null}
+          <DetailLayout
+            header={(
+              <div className="detail-heading">
+                <h2>{detail.title}</h2>
+                <div className="detail-badges">
+                  <SourceBadge source={detail.source} />
+                  <span className="category-pill">{detail.categoryLabel || detail.category}</span>
+                  {detail.status === "adopted" ? <span className="adopted-chip"><Check size={12} /> 正式库</span> : <span className="candidate-chip">候选素材</span>}
+                  {detailLoading ? <LoaderCircle className="spin" size={14} /> : null}
+                  <span className="detail-id"><code>{detail.id}</code></span>
+                </div>
               </div>
-              <h2>{detail.title}</h2>
-              <p className="detail-id"><code>{detail.id}</code></p>
-            </div>
-
-            <div className="detail-actions">
-              {detail.status === "adopted" ? (
-                <button className="btn secondary danger-text" type="button" onClick={() => void toggleAdopt(detail)} disabled={busyId === detail.id}>
-                  {busyId === detail.id ? <LoaderCircle className="spin" size={15} /> : <MinusCircle size={15} />} 从正式库移除
-                </button>
-              ) : (
-                <button className="btn primary" type="button" onClick={() => void toggleAdopt(detail)} disabled={busyId === detail.id}>
-                  {busyId === detail.id ? <LoaderCircle className="spin" size={15} /> : <CirclePlus size={16} />} 收录到本地正式库
-                </button>
-              )}
+            )}
+            media={(
+              <div className="detail-preview">
+                <MotionPreview motion={detail} controls autoPlay className="detail-media" />
+              </div>
+            )}
+          >
+            {detail.looksLike || detail.summary ? (
+              <p className="detail-lead" data-detail-item>{detail.looksLike || detail.summary}</p>
+            ) : null}
+            <div className="detail-actions" data-detail-item>
+              <button
+                className={`btn ${detail.status === "adopted" ? "secondary danger-text" : "primary"}`}
+                type="button"
+                onClick={(event) => void toggleAdopt(detail, event.currentTarget)}
+                disabled={busyId === detail.id}
+              >
+                {busyId === detail.id
+                  ? <LoaderCircle className="spin" size={15} />
+                  : detail.status === "adopted"
+                    ? <MinusCircle size={15} />
+                    : <CirclePlus size={16} />}
+                <span>{detail.status === "adopted" ? "从正式库移除" : "收录到本地正式库"}</span>
+              </button>
               {detail.docsUrl ? <a className="btn secondary" href={detail.docsUrl} target="_blank" rel="noreferrer">查看上游文档 <ArrowUpRight size={14} /></a> : null}
             </div>
 
-            {detail.looksLike || detail.summary ? <DetailBlock title="画面"><p>{detail.looksLike || detail.summary}</p></DetailBlock> : null}
-            {detail.useFor ? <DetailBlock title="适用"><p>{detail.useFor}</p></DetailBlock> : null}
-            {detail.avoidFor ? <DetailBlock title="避免"><p>{detail.avoidFor}</p></DetailBlock> : null}
-            {detail.intention ? <DetailBlock title="意图"><p>{detail.intention}</p></DetailBlock> : null}
-
-            <div className="detail-facts">
+            <div className="detail-facts" data-detail-item>
               <div><span>来源库</span><strong>{sourceLabel(detail.source)}</strong></div>
               <div><span>自然时长</span><strong>{detail.durationSeconds ? formatDuration(detail.durationSeconds) : detail.durationText || "按场景驱动"}</strong></div>
               <div><span>气质</span><strong>{detail.vibe || "—"}</strong></div>
@@ -457,9 +769,12 @@ export function MotionsPage() {
               <div><span>分类</span><strong>{detail.categoryLabel || detail.category || "—"}</strong></div>
             </div>
 
+            {detail.useFor ? <DetailBlock title="适用"><p>{detail.useFor}</p></DetailBlock> : null}
+            {detail.avoidFor ? <DetailBlock title="避免"><p>{detail.avoidFor}</p></DetailBlock> : null}
+            {detail.intention ? <DetailBlock title="意图"><p>{detail.intention}</p></DetailBlock> : null}
             {detail.energy ? <DetailBlock title="能量"><p>{detail.energy}</p></DetailBlock> : null}
             {detail.attribution ? <DetailBlock title="署名与许可"><p>{detail.attribution}{detail.licenseUrl ? <> · <a href={detail.licenseUrl} target="_blank" rel="noreferrer">许可原文 <ArrowUpRight size={12} /></a></> : null}</p></DetailBlock> : null}
-            {detail.tags.length > 0 ? <div className="tag-row">{detail.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</div> : null}
+            {detail.tags.length > 0 ? <div className="tag-row" data-detail-item>{detail.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</div> : null}
             {detail.dependencies.length > 0 ? (
               <DetailBlock title="依赖"><div className="code-chip-row">{detail.dependencies.map((dep) => <code key={dep}>{dep}</code>)}</div></DetailBlock>
             ) : null}
@@ -472,7 +787,7 @@ export function MotionsPage() {
                 </div>
               </DetailBlock>
             ) : null}
-          </div>
+          </DetailLayout>
         ) : null}
       </Drawer>
     </div>

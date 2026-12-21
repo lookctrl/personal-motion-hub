@@ -15,6 +15,7 @@ import {
   Upload,
 } from "lucide-react";
 import { api, notifyDataChanged } from "../api";
+import { MotionStagger } from "../components/MotionStagger";
 import { StatCard } from "../components/StatCard";
 import { useToast } from "../components/Toast";
 import type { Activity as ActivityItem, Overview } from "../types";
@@ -256,12 +257,12 @@ export function OverviewPage() {
         <div className="inline-error compact"><strong>同步失败</strong><span>{sync.error}</span></div>
       ) : null}
 
-      <section className="stat-grid">
+      <MotionStagger className="stat-grid" from="center">
         <StatCard featured label="素材目录" value={compactNumber(counts.motionsTotal)} caption={`${counts.motionsCandidates} 候选 · ${counts.motionsAdopted} 正式`} />
         <StatCard label="正式动效库" value={counts.motionsAdopted} />
         <StatCard label="优秀视频集" value={counts.collected} caption={counts.activeJobs > 0 ? `${counts.activeJobs} 个任务下载中` : counts.failedJobs > 0 ? `${counts.failedJobs} 个任务失败` : undefined} />
         <StatCard label="已上作品集" value={counts.works} />
-      </section>
+      </MotionStagger>
 
       <section className="overview-grid main-charts">
         <div className="panel chart-panel">
@@ -318,7 +319,7 @@ export function OverviewPage() {
         <div className="overview-side">
           <div className="panel quick-panel">
             <div className="panel-head"><div><h2>快捷操作</h2></div></div>
-            <div className="quick-grid">
+            <MotionStagger className="quick-grid">
               <Link className="quick-action" to="/motions">
                 <span className="quick-icon orange"><Layers3 size={17} /></span>
                 <span><strong>动效素材库</strong></span>
@@ -334,7 +335,7 @@ export function OverviewPage() {
                 <span><strong>添加作品</strong></span>
                 <ArrowUpRight size={15} />
               </Link>
-            </div>
+            </MotionStagger>
           </div>
 
           <div className="panel agent-panel">

@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { createSpring, createTimeline, stagger } from "animejs";
 import { Bookmark, CirclePlay, CornerDownLeft, LayoutDashboard, Layers3, Search } from "lucide-react";
+import { clearMotionStyles, prefersReducedMotion } from "../motion";
+import { MOTION_TOKENS } from "../motionTokens";
 
 const commands = [
   { path: "/", label: "工作台总览", icon: LayoutDashboard, keywords: "overview home dashboard 总览 首页" },
@@ -10,9 +13,28 @@ const commands = [
   { path: "/collected", label: "优秀视频集", icon: Bookmark, keywords: "references collected 参考 优秀 视频 抖音" },
 ];
 
+type PaletteAnimation = ReturnType<typeof createTimeline>;
+
+function resetPaletteStyles(
+  panel: HTMLElement | null,
+  backdrop: HTMLElement | null,
+  animated: Element[],
+): void {
+  if (panel) {
+    panel.style.removeProperty("opacity");
+    panel.style.removeProperty("transform");
+  }
+  if (backdrop) backdrop.style.removeProperty("opacity");
+  clearMotionStyles(animated);
+}
+
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [query, setQuery] = useState("");
+  const [rendered, setRendered] = useState(open);
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLButtonElement>(null);
+  const timelineRef = useRef<PaletteAnimation | null>(null);
   const navigate = useNavigate();
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -23,13 +45,116 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }, [query]);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      window.setTimeout(() => inputRef.current?.focus(), 20);
-    }
+    if (!open) return;
+    setQuery("");
+    setRendered(true);
   }, [open]);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open || !rendered) return;
+    const timer = window.setTimeout(
+      () => inputRef.current?.focus(),
+      prefersReducedMotion() ? 0 : 70,
+    );
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  useLayoutEffect(() => {
+    if (!rendered) return;
+    const panel = panelRef.current;
+    const backdrop = backdropRef.current;
+    if (!panel || !backdrop) return;
+    timelineRef.current?.cancel();
+    timelineRef.current = null;
+    const inputRow = panel.querySelector<HTMLElement>(".command-input-row");
+    const items = Array.from(panel.querySelectorAll<HTMLElement>("[data-command-item]"));
+    const choreographed = [inputRow, ...items].filter((element): element is HTMLElement => Boolean(element));
+
+    if (open) {
+      if (prefersReducedMotion()) {
+        resetPaletteStyles(panel, backdrop, choreographed);
+        return;
+      }
+      if (inputRow) {
+        inputRow.style.opacity = "0";
+        inputRow.style.transform = "translateY(-8px)";
+      }
+      items.forEach((item) => {
+        item.style.opacity = "0";
+        item.style.transform = "translateY(8px)";
+      });
+
+      const timeline = createTimeline();
+      timeline.add(backdrop, { opacity: [0, 1], duration: 180, ease: "outQuad" }, 0);
+      timeline.add(
+        panel,
+        {
+          opacity: [0, 1],
+          y: [-MOTION_TOKENS.travelY, 0],
+          scale: [0.94, 1],
+          ease: createSpring(MOTION_TOKENS.surfaceSpring),
+        },
+        0,
+      );
+      if (inputRow) {
+        timeline.add(
+          inputRow,
+          { opacity: [0, 1], y: [-8, 0], duration: 240, ease: "outCubic" },
+          55,
+        );
+      }
+      if (items.length) {
+        const step = Math.min(
+          MOTION_TOKENS.staggerMs,
+          300 / Math.max(1, items.length - 1),
+        );
+        timeline.add(
+          items,
+          {
+            opacity: [0, 1],
+            y: [8, 0],
+            delay: stagger(step),
+            duration: 230,
+            ease: "outCubic",
+          },
+          95,
+        );
+      }
+      timelineRef.current = timeline;
+      return () => {
+        timeline.cancel();
+        if (timelineRef.current === timeline) timelineRef.current = null;
+      };
+    }
+
+    const finishClose = () => setRendered(false);
+    if (prefersReducedMotion()) {
+      finishClose();
+      return;
+    }
+    const timeline = createTimeline({ onComplete: finishClose });
+    if (choreographed.length) {
+      timeline.add(choreographed, { opacity: 0, y: -5, duration: 110, ease: "inQuad" }, 0);
+    }
+    timeline.add(backdrop, { opacity: 0, duration: 170, ease: "inQuad" }, 0);
+    timeline.add(panel, { opacity: 0, y: -12, scale: 0.97, duration: 180, ease: "inCubic" }, 0);
+    timelineRef.current = timeline;
+    return () => {
+      timeline.cancel();
+      if (timelineRef.current === timeline) timelineRef.current = null;
+    };
+  }, [open, rendered]);
+
+  if (!rendered) return null;
   const go = (path: string) => {
     navigate(path);
     onClose();
@@ -40,12 +165,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       role="dialog"
       aria-modal="true"
       onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
         if (event.key === "Enter" && filtered[0]) go(filtered[0].path);
       }}
     >
-      <button className="command-backdrop" type="button" aria-label="关闭命令面板" onClick={onClose} />
-      <div className="command-panel">
+      <button
+        ref={backdropRef}
+        className="command-backdrop"
+        type="button"
+        aria-label="关闭命令面板"
+        onClick={onClose}
+      />
+      <div ref={panelRef} className="command-panel">
         <div className="command-input-row">
           <Search size={18} />
           <input
@@ -60,7 +190,13 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           {filtered.map((command, index) => {
             const Icon = command.icon;
             return (
-              <button key={command.label} type="button" className={`command-item ${index === 0 ? "first" : ""}`} onClick={() => go(command.path)}>
+              <button
+                key={command.label}
+                type="button"
+                data-command-item
+                className={`command-item ${index === 0 ? "first" : ""}`}
+                onClick={() => go(command.path)}
+              >
                 <span className="command-icon"><Icon size={17} /></span>
                 <span className="command-copy">
                   <strong>{command.label}</strong>
