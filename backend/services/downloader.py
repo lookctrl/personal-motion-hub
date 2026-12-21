@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import json
 import queue
 import re
 import shutil
 import threading
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
+import httpx
 import yt_dlp
 
 from ..config import (
@@ -25,6 +29,11 @@ from .media import MediaError, make_cover, make_proxy, probe_video
 
 URL_RE = re.compile(r"https?://[^\s<>'\"，。！？、；：）】》]+", re.IGNORECASE)
 BARE_DOUYIN_RE = re.compile(r"(?<![/\w])(?:v\.douyin\.com/[A-Za-z0-9_-]+/?|www\.douyin\.com/video/\d+)")
+DOUYIN_ID_RE = re.compile(r"/(?:video|note|share/video)/(\d+)")
+DOUYIN_MOBILE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+)
 
 PLATFORM_LABELS = {
     "douyin": "抖音",
@@ -51,6 +60,26 @@ def detect_platform(url: str) -> str:
     return "generic"
 
 
+def douyin_video_id_from_url(url: str) -> str | None:
+    parsed = urlparse(url)
+    modal_id = (parse_qs(parsed.query).get("modal_id") or [None])[0]
+    if modal_id and str(modal_id).isdigit():
+        return str(modal_id)
+    match = DOUYIN_ID_RE.search(parsed.path or "")
+    return match.group(1) if match else None
+
+
+def normalize_douyin_url(url: str) -> str:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if "douyin.com" not in host and "iesdouyin.com" not in host:
+        return url
+    video_id = douyin_video_id_from_url(url)
+    if video_id and (parse_qs(parsed.query).get("modal_id") or DOUYIN_ID_RE.search(parsed.path or "")):
+        return f"https://www.douyin.com/video/{video_id}"
+    return url
+
+
 def extract_urls(text: str) -> list[str]:
     found: list[str] = []
     for match in URL_RE.finditer(text or ""):
@@ -62,11 +91,135 @@ def extract_urls(text: str) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for url in found:
-        key = url.strip()
+        key = normalize_douyin_url(url.strip())
         if key and key not in seen:
             seen.add(key)
             out.append(key)
     return out
+
+
+def _extract_router_data(html: str) -> dict[str, Any] | None:
+    marker = html.find("_ROUTER_DATA")
+    if marker < 0:
+        return None
+    start = html.find("{", marker)
+    if start < 0:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(html[start:])
+        return data if isinstance(data, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_douyin_share_html(html: str, expected_id: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    data = _extract_router_data(html)
+    if not data:
+        raise RuntimeError("抖音分享页未返回作品数据")
+    items: list[dict[str, Any]] = []
+    status_code = None
+    status_msg = ""
+
+    def visit(node: Any) -> None:
+        nonlocal status_code, status_msg
+        if isinstance(node, dict):
+            result = node.get("videoInfoRes")
+            if isinstance(result, dict):
+                status_code = result.get("status_code", status_code)
+                status_msg = result.get("status_msg") or status_msg
+                for item in result.get("item_list") or []:
+                    if isinstance(item, dict):
+                        items.append(item)
+            for value in node.values():
+                visit(value)
+        elif isinstance(node, list):
+            for value in node:
+                visit(value)
+
+    visit(data)
+    if not items:
+        suffix = f"（{status_code} {status_msg}）".strip() if status_code is not None else ""
+        raise RuntimeError(f"抖音分享页没有作品数据{suffix}")
+    item = next((entry for entry in items if str(entry.get("aweme_id")) == str(expected_id)), items[0])
+    video = item.get("video")
+    if item.get("images") or not isinstance(video, dict):
+        raise RuntimeError("该链接是图文作品，暂不支持视频下载")
+    play_addr = video.get("play_addr") or {}
+    if not (play_addr.get("url_list") or []):
+        raise RuntimeError("抖音分享页没有视频播放地址")
+    return item, video
+
+
+def douyin_play_candidates(video: dict[str, Any]) -> list[str]:
+    raw_urls = [str(url) for url in (video.get("play_addr") or {}).get("url_list") or [] if url]
+    candidates: list[str] = []
+
+    def add(url: str) -> None:
+        if url and url not in candidates:
+            candidates.append(url)
+
+    # Prefer the clean stream endpoint, then fall back to the SSR playwm URL.
+    for raw in raw_urls:
+        parts = urlsplit(raw)
+        if "/playwm/" in parts.path:
+            query = dict(parse_qsl(parts.query, keep_blank_values=True))
+            query["ratio"] = "1080p"
+            add(urlunsplit((parts.scheme, parts.netloc, parts.path.replace("/playwm/", "/play/"), urlencode(query), parts.fragment)))
+        elif "/play/" in parts.path:
+            query = dict(parse_qsl(parts.query, keep_blank_values=True))
+            query["ratio"] = "1080p"
+            add(urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)))
+    for raw in raw_urls:
+        add(raw)
+    return candidates
+
+
+def build_douyin_info(item: dict[str, Any], video: dict[str, Any], input_url: str) -> dict[str, Any]:
+    video_id = str(item.get("aweme_id"))
+    description = str(item.get("desc") or "").strip()
+    author = item.get("author") or {}
+    music = item.get("music") or {}
+    statistics = item.get("statistics") or {}
+    duration_ms = video.get("duration")
+    duration = round(float(duration_ms) / 1000, 3) if duration_ms else None
+    created = item.get("create_time")
+    timestamp = int(created) if created else None
+    upload_date = (
+        datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y%m%d")
+        if timestamp
+        else None
+    )
+    tags = [
+        str(entry.get("hashtag_name"))
+        for entry in item.get("text_extra") or []
+        if isinstance(entry, dict) and entry.get("hashtag_name")
+    ]
+    return {
+        "id": video_id,
+        "extractor": "Douyin",
+        "extractor_key": "Douyin",
+        "webpage_url": f"https://www.douyin.com/video/{video_id}",
+        "original_url": input_url,
+        "title": description or f"抖音视频 {video_id}",
+        "description": description,
+        "uploader": author.get("nickname") or author.get("display_id") or "",
+        "uploader_id": author.get("unique_id") or author.get("uid") or "",
+        "creator": author.get("nickname") or "",
+        "duration": duration,
+        "width": video.get("width"),
+        "height": video.get("height"),
+        "fps": 30,
+        "ext": "mp4",
+        "like_count": statistics.get("digg_count"),
+        "comment_count": statistics.get("comment_count"),
+        "repost_count": statistics.get("share_count"),
+        "view_count": statistics.get("play_count"),
+        "timestamp": timestamp,
+        "upload_date": upload_date,
+        "track": music.get("title"),
+        "tags": tags,
+        "description_source": "douyin_share_ssr",
+    }
 
 
 class DownloadManager:
@@ -89,6 +242,7 @@ class DownloadManager:
         stamp = now_iso()
         with db() as conn:
             for url in urls:
+                url = normalize_douyin_url(url.strip())
                 job_id = uuid.uuid4().hex[:12]
                 platform = detect_platform(url)
                 conn.execute(
@@ -256,10 +410,35 @@ class DownloadManager:
             row = conn.execute("SELECT * FROM download_jobs WHERE id=?", (job_id,)).fetchone()
         if not row or row["status"] not in ("queued",):
             return
-        url = row["input_url"]
+        url = normalize_douyin_url(row["input_url"])
         self._update(job_id, status="resolving", stage="解析链接", progress=0.03, message="")
         log_activity("download", "start", actor="system", target_id=job_id, message=f"开始下载 {url}")
         work = TMP_DIR / "downloads" / job_id
+        work.mkdir(parents=True, exist_ok=True)
+        if detect_platform(url) == "douyin":
+            try:
+                info, downloaded = self._download_douyin_share(job_id, url, work)
+            except Exception as share_exc:
+                self._update(
+                    job_id,
+                    status="resolving",
+                    stage="尝试 Cookie 下载",
+                    progress=0.06,
+                    message="",
+                )
+                try:
+                    info, downloaded = self._download_with_ytdlp(job_id, url, work)
+                except Exception as ytdlp_exc:
+                    message = str(ytdlp_exc).replace("ERROR: ", "")
+                    raise RuntimeError(f"{message}；分享页解析失败：{share_exc}") from ytdlp_exc
+            self._update(job_id, status="processing", stage="生成封面与代理预览", progress=0.82, message="")
+            self._ingest(job_id, url, info, downloaded)
+            return
+        info, downloaded = self._download_with_ytdlp(job_id, url, work)
+        self._update(job_id, status="processing", stage="生成封面与代理预览", progress=0.82, message="")
+        self._ingest(job_id, url, info, downloaded)
+
+    def _download_with_ytdlp(self, job_id: str, url: str, work: Path) -> tuple[dict[str, Any], Path]:
         opts = self._ydl_options(job_id)
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -287,8 +466,90 @@ class DownloadManager:
         if not media_files:
             raise RuntimeError("下载完成但未找到视频文件")
         downloaded = max(media_files, key=lambda p: p.stat().st_size)
-        self._update(job_id, status="processing", stage="生成封面与代理预览", progress=0.78, message="")
-        self._ingest(job_id, url, info, downloaded)
+        return info, downloaded
+
+    def _download_douyin_share(self, job_id: str, url: str, work: Path) -> tuple[dict[str, Any], Path]:
+        self._update(job_id, status="resolving", stage="解析抖音分享页", progress=0.06, message="")
+        timeout = httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=20.0)
+        headers = {
+            "User-Agent": DOUYIN_MOBILE_UA,
+            "Accept-Language": "zh-CN,zh;q=0.9",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+        with httpx.Client(headers=headers, follow_redirects=True, timeout=timeout) as client:
+            video_id = douyin_video_id_from_url(url)
+            page = None
+            if not video_id:
+                page = client.get(url)
+                page.raise_for_status()
+                video_id = douyin_video_id_from_url(str(page.url))
+                if not video_id:
+                    for previous in page.history:
+                        video_id = video_id or douyin_video_id_from_url(str(previous.url))
+                        location = previous.headers.get("location", "")
+                        video_id = video_id or douyin_video_id_from_url(location)
+            if not video_id:
+                raise RuntimeError("无法从抖音链接或短链解析作品 ID")
+            if page is None or "_ROUTER_DATA" not in page.text:
+                page = client.get(f"https://www.iesdouyin.com/share/video/{video_id}/")
+                page.raise_for_status()
+            item, video = parse_douyin_share_html(page.text, expected_id=video_id)
+            info = build_douyin_info(item, video, url)
+            candidates = douyin_play_candidates(video)
+            if not candidates:
+                raise RuntimeError("没有可用的视频播放地址")
+            target = work / f"{video_id}.mp4"
+            last_error: Exception | None = None
+            download_headers = {
+                "User-Agent": DOUYIN_MOBILE_UA,
+                "Referer": "https://www.iesdouyin.com/",
+                "Accept": "*/*",
+            }
+            for candidate in candidates:
+                try:
+                    self._update(
+                        job_id,
+                        status="downloading",
+                        stage="下载抖音视频",
+                        progress=0.1,
+                        message="",
+                    )
+                    with client.stream("GET", candidate, headers=download_headers) as response:
+                        response.raise_for_status()
+                        content_type = response.headers.get("content-type", "").lower()
+                        if content_type.startswith("text/") or "json" in content_type:
+                            raise RuntimeError(f"返回内容不是视频：{content_type}")
+                        total = int(response.headers.get("content-length") or 0)
+                        done = 0
+                        last_report = 0.0
+                        with target.open("wb") as handle:
+                            for chunk in response.iter_bytes(1024 * 256):
+                                if not chunk:
+                                    continue
+                                handle.write(chunk)
+                                done += len(chunk)
+                                now = time.monotonic()
+                                if now - last_report >= 0.25:
+                                    last_report = now
+                                    fraction = min(0.99, done / total) if total else 0.2
+                                    self._update(
+                                        job_id,
+                                        status="downloading",
+                                        stage="下载抖音视频",
+                                        progress=round(0.1 + fraction * 0.68, 4),
+                                        message=(
+                                            f"{done / 1048576:.1f}MB"
+                                            + (f" / {total / 1048576:.1f}MB" if total else "")
+                                        ),
+                                    )
+                    if not target.is_file() or target.stat().st_size < 10_000:
+                        raise RuntimeError("视频文件为空")
+                    return info, target
+                except Exception as exc:
+                    last_error = exc
+                    target.unlink(missing_ok=True)
+                    continue
+            raise RuntimeError(f"抖音视频流下载失败：{last_error}")
 
     def _ingest(self, job_id: str, input_url: str, info: dict[str, Any], downloaded: Path) -> None:
         platform = detect_platform(info.get("webpage_url") or input_url)
