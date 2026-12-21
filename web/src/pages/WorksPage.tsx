@@ -20,7 +20,9 @@ import {
   X,
 } from "lucide-react";
 import { api, notifyDataChanged } from "../api";
+import { DetailLayout } from "../components/DetailLayout";
 import { Drawer, Modal } from "../components/Drawer";
+import { MotionStagger } from "../components/MotionStagger";
 import { useToast } from "../components/Toast";
 import type { Work } from "../types";
 import { formatBytes, formatDate, formatDuration, relativeTime, useDebounced } from "../utils";
@@ -51,15 +53,20 @@ const emptyForm: UploadForm = {
   motionIds: "",
 };
 
-function WorkCard({ work, onOpen }: { work: Work; onOpen: (work: Work) => void }) {
+function WorkCard({ work, onOpen }: { work: Work; onOpen: (work: Work, origin: HTMLElement) => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   return (
     <article
       className="work-card"
       tabIndex={0}
       role="button"
-      onClick={() => onOpen(work)}
-      onKeyDown={(event) => event.key === "Enter" && onOpen(work)}
+      onClick={(event) => onOpen(work, event.currentTarget)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          onOpen(work, event.currentTarget);
+        }
+      }}
       onMouseEnter={() => {
         const el = videoRef.current;
         if (el) {
@@ -119,6 +126,7 @@ export function WorksPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const detailOriginRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -209,7 +217,8 @@ export function WorksPage() {
     }
   };
 
-  const openDetail = async (work: Work) => {
+  const openDetail = async (work: Work, origin: HTMLElement) => {
+    detailOriginRef.current = origin;
     setDetail(work);
     setDetailLoading(true);
     try {
@@ -268,29 +277,38 @@ export function WorksPage() {
           {query ? <button className="btn secondary" type="button" onClick={() => setQuery("")}>清除搜索</button> : null}
         </div>
       ) : (
-        <div className="work-grid">
-          {items.map((work) => <WorkCard key={work.id} work={work} onOpen={(item) => void openDetail(item)} />)}
-        </div>
+        <MotionStagger className="work-grid">
+          {items.map((work) => <WorkCard key={work.id} work={work} onOpen={(item, origin) => void openDetail(item, origin)} />)}
+        </MotionStagger>
       )}
 
-      <Drawer open={Boolean(detail)} onClose={() => setDetail(null)} width="wide">
+      <Drawer
+        open={Boolean(detail)}
+        onClose={() => setDetail(null)}
+        width="wide"
+        originRef={detailOriginRef}
+      >
         {detail ? (
-          <div className="work-detail">
-            <div className="detail-preview work-detail-player">
-              {detail.proxyUrl ? <video controls playsInline poster={detail.coverUrl ?? undefined} src={detail.proxyUrl} /> : <div className="video-placeholder"><Film size={34} /></div>}
-            </div>
-            <div className="detail-heading">
-              <div className="detail-badges">
-                <span className={`publisher-chip static ${detail.publishedBy}`}>{detail.publishedBy === "agent" ? <Bot size={12} /> : <UserRound size={12} />}{detail.publishedBy === "agent" ? "Agent 发布" : "手动添加"}</span>
-                <span className="detail-date">收录于 {formatDate(detail.createdAt, true)}</span>
-                {detailLoading ? <LoaderCircle className="spin" size={14} /> : null}
+          <DetailLayout
+            header={(
+              <div className="detail-heading">
+                <h2>{detail.title}</h2>
+                <div className="detail-badges">
+                  <span className={`publisher-chip static ${detail.publishedBy}`}>{detail.publishedBy === "agent" ? <Bot size={12} /> : <UserRound size={12} />}{detail.publishedBy === "agent" ? "Agent 发布" : "手动添加"}</span>
+                  <span className="detail-date">收录于 {formatDate(detail.createdAt, true)}</span>
+                  {detailLoading ? <LoaderCircle className="spin" size={14} /> : null}
+                </div>
               </div>
-              <h2>{detail.title}</h2>
-              {detail.description ? <p className="detail-description">{detail.description}</p> : null}
-              {detail.tags.length > 0 ? <div className="tag-row">{detail.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</div> : null}
-            </div>
-
-            <div className="detail-facts">
+            )}
+            media={(
+              <div className="detail-preview work-detail-player">
+                {detail.proxyUrl ? <video controls playsInline poster={detail.coverUrl ?? undefined} src={detail.proxyUrl} /> : <div className="video-placeholder"><Film size={34} /></div>}
+              </div>
+            )}
+          >
+            {detail.description ? <p className="detail-lead detail-description" data-detail-item>{detail.description}</p> : null}
+            {detail.tags.length > 0 ? <div className="tag-row detail-leading-tags" data-detail-item>{detail.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</div> : null}
+            <div className="detail-facts" data-detail-item>
               <Fact label="时长" value={formatDuration(detail.duration)} />
               <Fact label="分辨率" value={detail.width && detail.height ? `${detail.width} × ${detail.height}` : "—"} />
               <Fact label="帧率" value={detail.fps ? `${Number(detail.fps.toFixed(2))} fps` : "—"} />
@@ -299,7 +317,7 @@ export function WorksPage() {
               <Fact label="项目" value={detail.project || "—"} />
             </div>
 
-            <section className="detail-block">
+            <section className="detail-block" data-detail-item>
               <h4><Layers3 size={15} /> 本次使用的动效素材</h4>
               {detail.motions.length > 0 ? (
                 <div className="linked-motion-list">
@@ -314,24 +332,24 @@ export function WorksPage() {
             </section>
 
             {detail.tools.length > 0 || detail.models.length > 0 ? (
-              <section className="detail-block">
+              <section className="detail-block" data-detail-item>
                 <h4><Sparkles size={15} /> 工具与模型</h4>
                 {detail.tools.length > 0 ? <div className="labeled-chips"><span>工具</span>{detail.tools.map((tool) => <span className="tag-chip" key={tool}>{tool}</span>)}</div> : null}
                 {detail.models.length > 0 ? <div className="labeled-chips"><span>模型</span>{detail.models.map((model) => <span className="tag-chip" key={model}>{model}</span>)}</div> : null}
               </section>
             ) : null}
-            {detail.script ? <section className="detail-block"><h4>脚本</h4><p className="pre-line">{detail.script}</p></section> : null}
-            {detail.prompt ? <section className="detail-block"><h4>提示词</h4><p className="pre-line">{detail.prompt}</p></section> : null}
-            {detail.projectPath ? <section className="detail-block"><h4><FolderOpen size={15} /> 源工程路径</h4><div className="file-path-box"><FolderOpen size={15} /><code>{detail.projectPath}</code></div></section> : null}
-            <section className="detail-block">
+            {detail.script ? <section className="detail-block" data-detail-item><h4>脚本</h4><p className="pre-line">{detail.script}</p></section> : null}
+            {detail.prompt ? <section className="detail-block" data-detail-item><h4>提示词</h4><p className="pre-line">{detail.prompt}</p></section> : null}
+            {detail.projectPath ? <section className="detail-block" data-detail-item><h4><FolderOpen size={15} /> 源工程路径</h4><div className="file-path-box"><FolderOpen size={15} /><code>{detail.projectPath}</code></div></section> : null}
+            <section className="detail-block" data-detail-item>
               <h4><CheckCircle2 size={15} /> 受管成片</h4>
               <div className="file-path-box"><Film size={15} /><code>{detail.localPath}</code></div>
               <p className="detail-checksum">SHA-256 · {detail.sha256}</p>
             </section>
-            <div className="detail-footer-actions">
+            <div className="detail-footer-actions" data-detail-item>
               <button className="btn secondary danger-text" type="button" onClick={() => void removeWork()}><Trash2 size={15} /> 移除作品</button>
             </div>
-          </div>
+          </DetailLayout>
         ) : null}
       </Drawer>
 

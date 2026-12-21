@@ -1,18 +1,40 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { flushSync } from "react-dom";
+import { prefersReducedMotion } from "./motion";
+import { turnThemeWithBand, type GlassTheme } from "./themeBand";
 
 export type ThemeMode = "light" | "dark" | "system";
 
 type ThemeContextValue = {
   mode: ThemeMode;
-  resolved: "light" | "dark";
-  setMode: (mode: ThemeMode) => void;
+  resolved: GlassTheme;
+  setMode: (mode: ThemeMode, control?: HTMLElement) => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 const STORAGE_KEY = "pmh-theme-mode";
+const SWEEP_FREEZE_ATTR = "data-theme-sweep";
 
 function systemPrefersDark(): boolean {
   return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function applyResolvedTheme(next: GlassTheme): void {
+  const root = document.documentElement;
+  root.dataset.theme = next;
+  root.style.colorScheme = next;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", next === "dark" ? "#0c0d0f" : "#f3f4f6");
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
@@ -21,6 +43,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
   });
   const [systemDark, setSystemDark] = useState(systemPrefersDark);
+  const resolvedRef = useRef<GlassTheme | null>(null);
+  const modeRef = useRef(mode);
+  const systemDarkRef = useRef(systemDark);
+  const commitIdRef = useRef(0);
+  const freezeTokenRef = useRef(0);
+  modeRef.current = mode;
+  systemDarkRef.current = systemDark;
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -29,25 +58,64 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => media.removeEventListener("change", listener);
   }, []);
 
-  const resolved: "light" | "dark" = mode === "system" ? (systemDark ? "dark" : "light") : mode;
+  const resolved: GlassTheme = mode === "system" ? (systemDark ? "dark" : "light") : mode;
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = resolved;
-    document.documentElement.style.colorScheme = resolved;
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", resolved === "dark" ? "#0c0d0f" : "#f3f4f6");
+  useLayoutEffect(() => {
+    if (resolvedRef.current === resolved) return;
+    resolvedRef.current = resolved;
+    applyResolvedTheme(resolved);
   }, [resolved]);
 
+  const releaseSweepFreeze = useCallback((token: number) => {
+    const root = document.documentElement;
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (freezeTokenRef.current === token) root.removeAttribute(SWEEP_FREEZE_ATTR);
+      });
+    });
+  }, []);
+
+  const setMode = useCallback((next: ThemeMode, control?: HTMLElement) => {
+    const nextResolved: GlassTheme = next === "system"
+      ? (systemDarkRef.current ? "dark" : "light")
+      : next;
+    const currentResolved: GlassTheme = resolvedRef.current
+      ?? (modeRef.current === "system" ? (systemDarkRef.current ? "dark" : "light") : modeRef.current);
+    const requestId = ++commitIdRef.current;
+
+    if (nextResolved === currentResolved) {
+      localStorage.setItem(STORAGE_KEY, next);
+      flushSync(() => setModeState(next));
+      return;
+    }
+
+    const commit = (freezeForSweep: boolean) => {
+      if (requestId !== commitIdRef.current) return;
+      const root = document.documentElement;
+      const freezeToken = ++freezeTokenRef.current;
+      localStorage.setItem(STORAGE_KEY, next);
+      if (freezeForSweep) root.setAttribute(SWEEP_FREEZE_ATTR, "");
+      try {
+        flushSync(() => {
+          setModeState(next);
+          resolvedRef.current = nextResolved;
+          applyResolvedTheme(nextResolved);
+        });
+      } finally {
+        if (freezeForSweep) releaseSweepFreeze(freezeToken);
+      }
+    };
+
+    if (control && !prefersReducedMotion() && !document.hidden) {
+      turnThemeWithBand(nextResolved, control, () => commit(true));
+    } else {
+      commit(false);
+    }
+  }, [releaseSweepFreeze]);
+
   const value = useMemo<ThemeContextValue>(
-    () => ({
-      mode,
-      resolved,
-      setMode: (next) => {
-        setModeState(next);
-        localStorage.setItem(STORAGE_KEY, next);
-      },
-    }),
-    [mode, resolved],
+    () => ({ mode, resolved, setMode }),
+    [mode, resolved, setMode],
   );
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

@@ -22,12 +22,23 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, notifyDataChanged } from "../api";
+import { DetailLayout } from "../components/DetailLayout";
 import { Drawer, Modal } from "../components/Drawer";
+import { MotionFilterDropdown, type MotionFilterOption } from "../components/MotionFilterDropdown";
+import { MotionStagger } from "../components/MotionStagger";
 import { useToast } from "../components/Toast";
 import type { CollectedVideo, DownloadJob, DownloaderSettings } from "../types";
 import { formatBytes, formatDate, formatDuration, relativeTime, useDebounced } from "../utils";
 
 const ACTIVE_STATUSES = new Set(["queued", "resolving", "downloading", "processing"]);
+const PLATFORM_OPTIONS: MotionFilterOption[] = [
+  { value: "", label: "全部平台" },
+  { value: "douyin", label: "抖音" },
+  { value: "bilibili", label: "哔哩哔哩" },
+  { value: "youtube", label: "YouTube" },
+  { value: "xiaohongshu", label: "小红书" },
+  { value: "generic", label: "其他平台" },
+];
 
 function statusLabel(status: string): string {
   if (status === "queued") return "排队中";
@@ -46,15 +57,20 @@ function JobIcon({ status }: { status: string }) {
   return <Clock3 size={16} />;
 }
 
-function CollectedCard({ video, onOpen }: { video: CollectedVideo; onOpen: (video: CollectedVideo) => void }) {
+function CollectedCard({ video, onOpen }: { video: CollectedVideo; onOpen: (video: CollectedVideo, origin: HTMLElement) => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   return (
     <article
       className="video-card"
       tabIndex={0}
       role="button"
-      onClick={() => onOpen(video)}
-      onKeyDown={(event) => event.key === "Enter" && onOpen(video)}
+      onClick={(event) => onOpen(video, event.currentTarget)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          onOpen(video, event.currentTarget);
+        }
+      }}
       onMouseEnter={() => {
         const el = videoRef.current;
         if (el) {
@@ -98,6 +114,7 @@ export function CollectedPage() {
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebounced(query, 280);
   const [platform, setPlatform] = useState("");
+  const [platformMenuOpen, setPlatformMenuOpen] = useState(false);
   const [inputText, setInputText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [jobs, setJobs] = useState<DownloadJob[]>([]);
@@ -118,6 +135,7 @@ export function CollectedPage() {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const { toast } = useToast();
   const previousJobStatus = useRef<Record<string, string>>({});
+  const detailOriginRef = useRef<HTMLElement | null>(null);
   const hasActiveJobs = useMemo(() => jobs.some((job) => ACTIVE_STATUSES.has(job.status)), [jobs]);
 
   const applyJobs = useCallback(
@@ -151,6 +169,25 @@ export function CollectedPage() {
       setJobs(response.items);
     }).catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (!platformMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && !target.closest(".list-toolbar .filter-dropdown")) {
+        setPlatformMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPlatformMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [platformMenuOpen]);
 
   useEffect(() => {
     if (!hasActiveJobs) return;
@@ -217,7 +254,8 @@ export function CollectedPage() {
     }
   };
 
-  const openDetail = async (video: CollectedVideo) => {
+  const openDetail = async (video: CollectedVideo, origin: HTMLElement) => {
+    detailOriginRef.current = origin;
     setDetail(video);
     setEditTitle(video.title);
     setEditTags(video.tags.join("，"));
@@ -388,17 +426,17 @@ export function CollectedPage() {
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、作者、标签、笔记" />
           {query ? <button type="button" className="icon-button ghost tiny" onClick={() => setQuery("")} aria-label="清空搜索"><X size={14} /></button> : null}
         </div>
-        <div className="select-wrap">
-          <select value={platform} onChange={(event) => setPlatform(event.target.value)} aria-label="平台筛选">
-            <option value="">全部平台</option>
-            <option value="douyin">抖音</option>
-            <option value="bilibili">哔哩哔哩</option>
-            <option value="youtube">YouTube</option>
-            <option value="xiaohongshu">小红书</option>
-            <option value="generic">其他平台</option>
-          </select>
-          <ChevronDown size={14} />
-        </div>
+        <MotionFilterDropdown
+          label="平台"
+          hint="按来源平台筛选"
+          value={platform}
+          options={PLATFORM_OPTIONS}
+          open={platformMenuOpen}
+          align="right"
+          onToggle={() => setPlatformMenuOpen((value) => !value)}
+          onClose={() => setPlatformMenuOpen(false)}
+          onChange={setPlatform}
+        />
         <span className="list-count">{total} 条</span>
       </div>
 
@@ -413,35 +451,65 @@ export function CollectedPage() {
           {query || platform ? <button className="btn secondary" type="button" onClick={() => { setQuery(""); setPlatform(""); }}>清除筛选</button> : null}
         </div>
       ) : (
-        <div className="video-grid">
-          {items.map((video) => <CollectedCard key={video.id} video={video} onOpen={(item) => void openDetail(item)} />)}
-        </div>
+        <MotionStagger className="video-grid">
+          {items.map((video) => <CollectedCard key={video.id} video={video} onOpen={(item, origin) => void openDetail(item, origin)} />)}
+        </MotionStagger>
       )}
 
-      <Drawer open={Boolean(detail)} onClose={() => setDetail(null)} width="wide">
+      <Drawer
+        open={Boolean(detail)}
+        onClose={() => setDetail(null)}
+        width="wide"
+        originRef={detailOriginRef}
+      >
         {detail ? (
-          <div className="video-detail">
-            <div className="detail-preview video-detail-player">
-              {detail.proxyUrl ? (
-                <video controls playsInline poster={detail.coverUrl ?? undefined} src={detail.proxyUrl} />
-              ) : (
-                <div className="motion-placeholder"><Film size={34} /><span>代理预览尚未生成</span></div>
-              )}
-            </div>
-            <div className="detail-heading">
-              <div className="detail-badges">
-                <span className="source-badge source-shotcraft">{detail.platformLabel}</span>
-                {detailLoading ? <LoaderCircle className="spin" size={14} /> : null}
-                <span className="detail-date">收集于 {formatDate(detail.createdAt, true)}</span>
+          <DetailLayout
+            header={(
+              <div className="detail-heading">
+                <input
+                  className="title-edit-input detail-title-input"
+                  value={editTitle}
+                  onChange={(event) => setEditTitle(event.target.value)}
+                  aria-label="视频标题"
+                />
+                <div className="detail-badges">
+                  <span className="source-badge source-shotcraft">{detail.platformLabel}</span>
+                  {detailLoading ? <LoaderCircle className="spin" size={14} /> : null}
+                  <span className="detail-date">收集于 {formatDate(detail.createdAt, true)}</span>
+                </div>
+                <div className="detail-subline">
+                  <span>作者：{detail.author || "未知"}</span>
+                  <a href={detail.sourceUrl} target="_blank" rel="noreferrer">打开来源链接 <ExternalLink size={12} /></a>
+                </div>
               </div>
-              <input className="title-edit-input" value={editTitle} onChange={(event) => setEditTitle(event.target.value)} aria-label="视频标题" />
-              <div className="detail-subline">
-                <span>作者：{detail.author || "未知"}</span>
-                <a href={detail.sourceUrl} target="_blank" rel="noreferrer">打开来源链接 <ExternalLink size={12} /></a>
+            )}
+            media={(
+              <div className="detail-preview video-detail-player">
+                {detail.proxyUrl ? (
+                  <video controls playsInline poster={detail.coverUrl ?? undefined} src={detail.proxyUrl} />
+                ) : (
+                  <div className="motion-placeholder"><Film size={34} /><span>代理预览尚未生成</span></div>
+                )}
               </div>
-            </div>
-
-            <div className="detail-facts">
+            )}
+            mediaFooter={detail.frames && detail.frames.length > 0 ? (
+              <div className="detail-frames-block">
+                <div className="detail-frames-head">
+                  <strong>参考帧</strong>
+                  <span>{detail.frames.length} 张</span>
+                </div>
+                <div className="detail-frame-strip">
+                  {detail.frames.map((frame) => (
+                    <a key={frame.url || frame.timestampSeconds} href={frame.url} target="_blank" rel="noreferrer" className="frame-item" title={frame.path}>
+                      {frame.url ? <img src={frame.url} alt={`参考帧 ${frame.timestampSeconds}s`} loading="lazy" /> : null}
+                      <span>{Number(frame.timestampSeconds).toFixed(1)}s</span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          >
+            <div className="detail-facts" data-detail-item>
               <div><span>时长</span><strong>{formatDuration(detail.duration)}</strong></div>
               <div><span>分辨率</span><strong>{detail.width && detail.height ? `${detail.width} × ${detail.height}` : "—"}</strong></div>
               <div><span>帧率</span><strong>{detail.fps ? `${Number(detail.fps.toFixed(2))} fps` : "—"}</strong></div>
@@ -456,7 +524,7 @@ export function CollectedPage() {
               <h4>借鉴点笔记</h4>
               <textarea className="text-area" rows={5} value={editNotes} onChange={(event) => setEditNotes(event.target.value)} placeholder="构图、节奏、运镜、转场..." />
             </section>
-            <div className="detail-actions split">
+            <div className="detail-actions split" data-detail-item>
               <button className="btn primary" type="button" onClick={() => void saveDetail()} disabled={saving}>
                 {saving ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />} 保存标签与笔记
               </button>
@@ -466,29 +534,15 @@ export function CollectedPage() {
               </button>
             </div>
 
-            {detail.frames && detail.frames.length > 0 ? (
-              <section className="detail-block">
-                <h4>参考帧 <span className="soft-badge">{detail.frames.length} 张</span></h4>
-                <div className="frame-grid">
-                  {detail.frames.map((frame) => (
-                    <a key={frame.url || frame.timestampSeconds} href={frame.url} target="_blank" rel="noreferrer" className="frame-item" title={frame.path}>
-                      {frame.url ? <img src={frame.url} alt={`参考帧 ${frame.timestampSeconds}s`} loading="lazy" /> : null}
-                      <span>{Number(frame.timestampSeconds).toFixed(1)}s</span>
-                    </a>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {detail.description ? <section className="detail-block"><h4>原始描述</h4><p className="pre-line">{detail.description}</p></section> : null}
-            <section className="detail-block">
+            {detail.description ? <section className="detail-block" data-detail-item><h4>原始描述</h4><p className="pre-line">{detail.description}</p></section> : null}
+            <section className="detail-block" data-detail-item>
               <h4>本地文件</h4>
               <div className="file-path-box"><FileVideo2 size={15} /><code>{detail.localPath}</code></div>
             </section>
-            <div className="detail-footer-actions">
+            <div className="detail-footer-actions" data-detail-item>
               <button className="btn secondary danger-text" type="button" onClick={() => void removeVideo()}><Trash2 size={15} /> 移除视频</button>
             </div>
-          </div>
+          </DetailLayout>
         ) : null}
       </Drawer>
 
