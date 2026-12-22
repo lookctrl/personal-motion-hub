@@ -15,13 +15,32 @@ export const warmThemeSweep = () => { void loadThemeSweep().catch(() => {}); };
 export type GlassTheme = 'light' | 'dark';
 
 /** The callback commits the host's theme inside the engine's view transition. */
-export function turnGlassTheme(next: GlassTheme, control: HTMLElement | undefined, change: () => void) {
+export function turnGlassTheme(next: GlassTheme, control: HTMLElement | undefined, change: () => void, done?: () => void) {
+  let finished = false;
+  const settle = () => {
+    if (finished) return;
+    finished = true;
+    done?.();
+  };
   if (!control || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) {
     change();
+    settle();
     return;
   }
   void loadThemeSweep().then(({sweepFrom, sweepPage}) => {
-    const {at,keep,above}=sweepFrom(control,'center');
-    if (!sweepPage({at,keep,above,from:'top',colors:null,tune:{...THEME_TURN,palette:THEME_PALETTE[next]},work:Promise.resolve(),change})) change();
-  },change);
+    try {
+      const {at,keep,above}=sweepFrom(control,'center');
+      const played = sweepPage({at,keep,above,from:'top',colors:null,tune:{...THEME_TURN,palette:THEME_PALETTE[next]},work:Promise.resolve(),change,done:settle});
+      if (!played) {
+        change();
+        settle();
+      }
+    } catch {
+      change();
+      settle();
+    }
+  }, () => {
+    change();
+    settle();
+  });
 }

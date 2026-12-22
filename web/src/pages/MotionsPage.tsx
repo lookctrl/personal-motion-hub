@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Check,
   CirclePlus,
+  Copy,
   FolderCheck,
   Layers3,
   LoaderCircle,
@@ -359,6 +360,16 @@ export function MotionsPage() {
       toast("开始同步", "info");
     } catch (err) {
       toast(err instanceof Error ? err.message : "无法开始同步", "error");
+    }
+  };
+
+  const copyPrompt = async (text: string) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("已复制提示词", "success");
+    } catch {
+      toast("复制失败", "error");
     }
   };
 
@@ -757,13 +768,22 @@ export function MotionsPage() {
                     : <CirclePlus size={16} />}
                 <span>{detail.status === "adopted" ? "从正式库移除" : "收录到本地正式库"}</span>
               </button>
+              {detail.prompt ? (
+                <button className="btn secondary" type="button" onClick={() => void copyPrompt(detail.prompt || "")}>
+                  <Copy size={14} /> 复制提示词
+                </button>
+              ) : null}
               {detail.docsUrl ? <a className="btn secondary" href={detail.docsUrl} target="_blank" rel="noreferrer">查看上游文档 <ArrowUpRight size={14} /></a> : null}
             </div>
 
             <div className="detail-facts" data-detail-item>
               <div><span>来源库</span><strong>{sourceLabel(detail.source)}</strong></div>
               <div><span>自然时长</span><strong>{detail.durationSeconds ? formatDuration(detail.durationSeconds) : detail.durationText || "按场景驱动"}</strong></div>
-              <div><span>气质</span><strong>{detail.vibe || "—"}</strong></div>
+              {detail.width && detail.height ? (
+                <div><span>画面</span><strong>{detail.width} × {detail.height}</strong></div>
+              ) : (
+                <div><span>气质</span><strong>{detail.vibe || "—"}</strong></div>
+              )}
               <div><span>许可</span><strong>{detail.license || "—"}</strong></div>
               <div><span>上游版本</span><strong title={detail.upstreamRevision}>{detail.upstreamRevision ? detail.upstreamRevision.slice(0, 8) : "—"}</strong></div>
               <div><span>分类</span><strong>{detail.categoryLabel || detail.category || "—"}</strong></div>
@@ -773,6 +793,11 @@ export function MotionsPage() {
             {detail.avoidFor ? <DetailBlock title="避免"><p>{detail.avoidFor}</p></DetailBlock> : null}
             {detail.intention ? <DetailBlock title="意图"><p>{detail.intention}</p></DetailBlock> : null}
             {detail.energy ? <DetailBlock title="能量"><p>{detail.energy}</p></DetailBlock> : null}
+            {detail.prompt ? (
+              <DetailBlock title={detail.source === "effects" ? "提示与设计要点" : "复用提示"}>
+                <p className="detail-prompt">{detail.prompt}</p>
+              </DetailBlock>
+            ) : null}
             {detail.attribution ? <DetailBlock title="署名与许可"><p>{detail.attribution}{detail.licenseUrl ? <> · <a href={detail.licenseUrl} target="_blank" rel="noreferrer">许可原文 <ArrowUpRight size={12} /></a></> : null}</p></DetailBlock> : null}
             {detail.tags.length > 0 ? <div className="tag-row" data-detail-item>{detail.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</div> : null}
             {detail.dependencies.length > 0 ? (

@@ -47,6 +47,26 @@ SHOTCRAFT_MEDIA_ZIP_URL = (
     f"https://github.com/{SHOTCRAFT_REPO}/releases/download/gallery-media/gallery-media.zip"
 )
 
+# jxd-vibemotion-library (江小道动效素材库) snapshot. The repository's own
+# license is non-commercial; each third-party family keeps its own license.
+JXD_DIR = UPSTREAM_DIR / "jxd"
+JXD_POSTER_DIR = JXD_DIR / "posters"
+JXD_FONT_DIR = JXD_DIR / "fonts"
+JXD_SOUND_DIR = JXD_DIR / "sounds"
+JXD_SOURCE_DIR = JXD_DIR / "sources"
+JXD_LICENSE_DIR = JXD_DIR / "licenses"
+JXD_ATLAS_DIR = JXD_DIR / "atlas"
+JXD_ATLAS_ENTRY_DIR = JXD_ATLAS_DIR / "entries"
+JXD_ATLAS_IMAGE_DIR = JXD_ATLAS_DIR / "images"
+JXD_REPO = "Jiangdaolai/jxd-vibemotion-library"
+JXD_COMMIT = "70f48f9f8450033a62f0a51d725248e14d52a85f"
+JXD_VERSION = "1.2.0"
+JXD_REPO_URL = f"https://github.com/{JXD_REPO}"
+JXD_LICENSE_URL = f"{JXD_REPO_URL}/blob/{JXD_COMMIT}/LICENSE"
+JXD_THIRD_PARTY_URL = f"{JXD_REPO_URL}/blob/{JXD_COMMIT}/THIRD_PARTY.md"
+ATLAS_BASE_URL = "https://atlas.letz.ai"
+ATLAS_REPO_URL = f"{JXD_REPO_URL}/blob/{JXD_COMMIT}/data/atlas-credits.md"
+
 ALL_DIRS = [
     DATA_DIR,
     UPSTREAM_DIR,
@@ -56,6 +76,15 @@ ALL_DIRS = [
     SHOTCRAFT_MEDIA_DIR,
     SHOTCRAFT_POSTER_DIR,
     SHOTCRAFT_SOURCE_DIR,
+    JXD_DIR,
+    JXD_POSTER_DIR,
+    JXD_FONT_DIR,
+    JXD_SOUND_DIR,
+    JXD_SOURCE_DIR,
+    JXD_LICENSE_DIR,
+    JXD_ATLAS_DIR,
+    JXD_ATLAS_ENTRY_DIR,
+    JXD_ATLAS_IMAGE_DIR,
     LIBRARY_DIR,
     COLLECTED_ORIGINAL_DIR,
     COLLECTED_PROXY_DIR,

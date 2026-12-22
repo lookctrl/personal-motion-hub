@@ -96,6 +96,45 @@ def main() -> int:
     p = sub.add_parser("motion-adopt", help="Pin one candidate into the local formal library")
     p.add_argument("motion_id")
 
+    sub.add_parser("style-facets", help="List visual style groups and categories")
+
+    p = sub.add_parser("style-search", help="Search visual styles, palettes and generation prompts")
+    p.add_argument("query", nargs="?", default="")
+    p.add_argument("--group", choices=["all", "atlas", "palette"], default="")
+    p.add_argument("--category", default="")
+    p.add_argument("--limit", type=int, default=8)
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--compact", action="store_true")
+
+    p = sub.add_parser("style-show", help="Show one visual style with body notes, prompt, tokens and credits")
+    p.add_argument("style_id")
+
+    sub.add_parser("font-facets", help="Show bundled and system font counts")
+
+    p = sub.add_parser("font-search", help="Search typography choices by mood, use or family name")
+    p.add_argument("query", nargs="?", default="")
+    p.add_argument("--kind", choices=["all", "bundled", "system"], default="")
+    p.add_argument("--limit", type=int, default=16)
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--compact", action="store_true")
+
+    p = sub.add_parser("font-show", help="Show one font entry with family, module and license")
+    p.add_argument("font_id")
+
+    sub.add_parser("sound-facets", help="Show sound categories and origins")
+
+    p = sub.add_parser("sound-search", help="Search sound effects; local items point to playable mp3/ogg files")
+    p.add_argument("query", nargs="?", default="")
+    p.add_argument("--scope", choices=["all", "local", "online"], default="all")
+    p.add_argument("--origin", default="")
+    p.add_argument("--category", default="")
+    p.add_argument("--limit", type=int, default=12)
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--compact", action="store_true")
+
+    p = sub.add_parser("sound-show", help="Show one sound effect with license, author and source")
+    p.add_argument("sound_id")
+
     p = sub.add_parser("reference-search", help="Search collected reference videos by metadata, tags and notes")
     p.add_argument("query", nargs="?", default="")
     p.add_argument("--platform", default="")
@@ -194,6 +233,119 @@ def main() -> int:
         emit(request("GET", f"/api/motions/{urllib.parse.quote(args.motion_id, safe=':')}", query={"include_adoption": "true"}))
     elif args.command == "motion-adopt":
         emit(request("POST", f"/api/motions/{urllib.parse.quote(args.motion_id, safe=':')}/adopt", body={}))
+    elif args.command == "style-facets":
+        emit(request("GET", "/api/styles/facets"))
+    elif args.command == "style-search":
+        data = request(
+            "GET",
+            "/api/styles",
+            query={
+                "q": args.query,
+                "group": args.group,
+                "category": args.category,
+                "limit": args.limit,
+                "offset": args.offset,
+            },
+        )
+        if args.compact:
+            data = {
+                **{key: value for key, value in data.items() if key != "items"},
+                "items": [
+                    {
+                        key: item.get(key)
+                        for key in (
+                            "id",
+                            "title",
+                            "titleZh",
+                            "group",
+                            "category",
+                            "summary",
+                            "prompt",
+                            "posterUrl",
+                            "score",
+                            "semanticScore",
+                        )
+                    }
+                    for item in data.get("items", [])
+                ],
+            }
+        emit(data)
+    elif args.command == "style-show":
+        emit(request("GET", f"/api/styles/{urllib.parse.quote(args.style_id, safe='')}"))
+    elif args.command == "font-facets":
+        emit(request("GET", "/api/fonts/facets"))
+    elif args.command == "font-search":
+        data = request(
+            "GET",
+            "/api/fonts",
+            query={"q": args.query, "kind": args.kind, "limit": args.limit, "offset": args.offset},
+        )
+        if args.compact:
+            data = {
+                **{key: value for key, value in data.items() if key != "items"},
+                "items": [
+                    {
+                        key: item.get(key)
+                        for key in (
+                            "id",
+                            "family",
+                            "title",
+                            "kind",
+                            "origin",
+                            "descriptionZh",
+                            "mediaUrl",
+                            "call",
+                            "license",
+                        )
+                    }
+                    for item in data.get("items", [])
+                ],
+            }
+        emit(data)
+    elif args.command == "font-show":
+        emit(request("GET", f"/api/fonts/{urllib.parse.quote(args.font_id, safe='')}"))
+    elif args.command == "sound-facets":
+        emit(request("GET", "/api/sounds/facets"))
+    elif args.command == "sound-search":
+        data = request(
+            "GET",
+            "/api/sounds",
+            query={
+                "q": args.query,
+                "scope": args.scope,
+                "origin": args.origin,
+                "category": args.category,
+                "limit": args.limit,
+                "offset": args.offset,
+            },
+        )
+        if args.compact:
+            data = {
+                **{key: value for key, value in data.items() if key != "items"},
+                "items": [
+                    {
+                        key: item.get(key)
+                        for key in (
+                            "id",
+                            "title",
+                            "titleZh",
+                            "local",
+                            "origin",
+                            "category",
+                            "categoryLabel",
+                            "durationSeconds",
+                            "license",
+                            "fileUrl",
+                            "previewUrl",
+                            "pageUrl",
+                        )
+                    }
+                    for item in data.get("items", [])
+                ],
+            }
+        emit(data)
+    elif args.command == "sound-show":
+        emit(request("GET", f"/api/sounds/{urllib.parse.quote(args.sound_id, safe=':')}"))
     elif args.command == "reference-search":
         emit(
             request(

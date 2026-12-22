@@ -7,6 +7,7 @@ type ThemeBandModule = {
     next: GlassTheme,
     control: HTMLElement | undefined,
     change: () => void,
+    done?: () => void,
   ) => void;
   warmThemeSweep: () => void;
 };
@@ -46,9 +47,17 @@ export function turnThemeWithBand(
   next: GlassTheme,
   control: HTMLElement | undefined,
   change: () => void,
+  onSettled?: () => void,
 ): void {
+  let settled = false;
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    onSettled?.();
+  };
   if (!control || prefersReducedMotion() || document.hidden) {
     change();
+    settle();
     return;
   }
 
@@ -60,11 +69,14 @@ export function turnThemeWithBand(
   };
 
   void loadThemeBand().then((module) => {
-    if (committed) return;
     try {
-      module.turnGlassTheme(next, control, commitOnce);
+      module.turnGlassTheme(next, control, commitOnce, settle);
     } catch {
       commitOnce();
+      settle();
     }
-  }, commitOnce);
+  }, () => {
+    commitOnce();
+    settle();
+  });
 }

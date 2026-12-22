@@ -35,6 +35,12 @@ export type Motion = {
   status: "candidate" | "adopted" | string;
   adoptedAt?: string | null;
   localDir?: string | null;
+  prompt?: string;
+  instructions?: string;
+  params?: Record<string, unknown>;
+  files?: string[];
+  width?: number | null;
+  height?: number | null;
   createdAt: string;
   updatedAt: string;
   score?: number;
@@ -113,6 +119,15 @@ export type Overview = {
     works: number;
     activeJobs: number;
     failedJobs: number;
+    styles: number;
+    stylesAtlas: number;
+    stylesPalette: number;
+    fonts: number;
+    fontsBundled: number;
+    fontsSystem: number;
+    sounds: number;
+    soundsLocal: number;
+    soundsOnline: number;
   };
   sources: { key: string; label: string; count: number; adopted: number }[];
   collectedByPlatform: { key: string; label: string; count: number }[];
@@ -206,4 +221,129 @@ export type DownloaderSettings = {
   browser: string;
   hasCookieFile: boolean;
   cookieFileUpdatedAt?: string | null;
+};
+
+export type StyleSummary = {
+  id: string;
+  origin: string;
+  group: "atlas" | "palette" | string;
+  groupLabel: string;
+  category: string;
+  categoryLabel: string;
+  title: string;
+  titleZh: string;
+  summary: string;
+  prompt: string;
+  posterUrl?: string | null;
+  sourceUrl?: string | null;
+  license: string;
+  licenseUrl: string;
+  attribution: string;
+  tags: string[];
+  palette: Record<string, string>;
+  tokens: Record<string, unknown>;
+  updatedAt: string;
+  score?: number;
+  semanticScore?: number | null;
+  lexicalScore?: number;
+};
+
+export type StyleBodyPart = { label?: string; text?: string };
+
+export type StyleDetail = StyleSummary & {
+  body: StyleBodyPart[];
+  detail: Record<string, unknown>;
+  sourceText: string;
+};
+
+export type StyleSearchResponse = {
+  items: StyleSummary[];
+  total: number;
+  available: number;
+  limit: number;
+  offset: number;
+  query: string;
+  expandedQuery?: string;
+  semanticActive: boolean;
+};
+
+export type StyleFacet = { key: string; label: string; count: number };
+export type StyleCategoryFacet = StyleFacet & { group: string };
+export type StyleFacets = {
+  total: number;
+  groups: StyleFacet[];
+  categories: StyleCategoryFacet[];
+};
+
+export type FontAsset = {
+  id: string;
+  origin: string;
+  kind: "bundled" | "system" | string;
+  bundled: boolean;
+  family: string;
+  title: string;
+  category: string;
+  description: string;
+  descriptionZh: string;
+  tags: string[];
+  version: string;
+  dependencies: Record<string, string>;
+  call: { fontFamily?: string; module?: string } & Record<string, unknown>;
+  mediaUrl?: string | null;
+  sourceText: string;
+  sourceUrl?: string | null;
+  license: string;
+  licenseUrl: string;
+  attribution: string;
+};
+
+export type FontSearchResponse = {
+  items: FontAsset[];
+  total: number;
+  available: number;
+  limit: number;
+  offset: number;
+  query: string;
+};
+
+export type FontFacets = { total: number; bundled: number; system: number };
+
+export type SoundAsset = {
+  id: string;
+  origin: string;
+  originLabel: string;
+  local: boolean;
+  category: string;
+  categoryLabel: string;
+  title: string;
+  titleZh: string;
+  description: string;
+  durationSeconds?: number | null;
+  license: string;
+  licenseUrl: string;
+  pageUrl: string;
+  previewUrl: string;
+  author: string;
+  credit: string;
+  fileUrl: string;
+  sha256: string;
+  tags: string[];
+};
+
+export type SoundSearchResponse = {
+  items: SoundAsset[];
+  total: number;
+  available: number;
+  limit: number;
+  offset: number;
+  query: string;
+  expandedQuery?: string;
+};
+
+export type SoundFacets = {
+  total: number;
+  local: number;
+  online: number;
+  categories: StyleFacet[];
+  origins: StyleFacet[];
 };
