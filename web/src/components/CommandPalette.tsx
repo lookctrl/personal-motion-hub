@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { createSpring, createTimeline, stagger } from "animejs";
-import { Bookmark, CirclePlay, CornerDownLeft, LayoutDashboard, Layers3, Search } from "lucide-react";
+import { AudioLines, Bookmark, CirclePlay, CornerDownLeft, LayoutDashboard, Layers3, Palette, Search, Type } from "lucide-react";
 import { clearMotionStyles, prefersReducedMotion } from "../motion";
 import { MOTION_TOKENS } from "../motionTokens";
 
@@ -9,6 +9,9 @@ const commands = [
   { path: "/", label: "工作台总览", icon: LayoutDashboard, keywords: "overview home dashboard 总览 首页" },
   { path: "/motions", label: "动效素材库", icon: Layers3, keywords: "motion assets library 素材 动效 模板" },
   { path: "/motions?status=adopted", label: "正式动效库", icon: Layers3, keywords: "adopted formal 正式库 收藏" },
+  { path: "/styles", label: "视觉风格", icon: Palette, keywords: "style palette color atlas prompt 风格 配色 色板 提示词 图谱" },
+  { path: "/fonts", label: "字体", icon: Type, keywords: "font typography type 字体 字形 排版" },
+  { path: "/sounds", label: "音效", icon: AudioLines, keywords: "sound sfx audio music 音效 声音 配乐" },
   { path: "/works", label: "已上作品集", icon: CirclePlay, keywords: "works videos approved 作品 成片" },
   { path: "/collected", label: "优秀视频集", icon: Bookmark, keywords: "references collected 参考 优秀 视频 抖音" },
 ];

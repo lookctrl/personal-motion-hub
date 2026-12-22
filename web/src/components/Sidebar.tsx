@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { NavLink, useLocation } from "react-router-dom";
 import { animate, createScope, createSpring, type Scope } from "animejs";
 import {
+  AudioLines,
   Bookmark,
   CirclePlay,
   Clapperboard,
@@ -9,8 +10,10 @@ import {
   Layers3,
   Monitor,
   Moon,
+  Palette,
   Search,
   Sun,
+  Type,
 } from "lucide-react";
 import { api } from "../api";
 import { prefersReducedMotion } from "../motion";
@@ -47,6 +50,9 @@ function snapPlate(plate: HTMLElement, rect: PlateRect, opacity: number): void {
 const navigation = [
   { to: "/", label: "工作台总览", icon: LayoutDashboard, end: true, badge: null },
   { to: "/motions", label: "动效素材库", icon: Layers3, end: false, badge: "motions" },
+  { to: "/styles", label: "视觉风格", icon: Palette, end: false, badge: null },
+  { to: "/fonts", label: "字体", icon: Type, end: false, badge: null },
+  { to: "/sounds", label: "音效", icon: AudioLines, end: false, badge: null },
   { to: "/works", label: "已上作品集", icon: CirclePlay, end: false, badge: "works" },
   { to: "/collected", label: "优秀视频集", icon: Bookmark, end: false, badge: "collected" },
 ] as const;
@@ -58,7 +64,7 @@ const themeOptions: { mode: ThemeMode; icon: typeof Sun; label: string }[] = [
 ];
 
 export function Sidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
-  const { mode, setMode } = useTheme();
+  const { mode, setMode, switching } = useTheme();
   const location = useLocation();
   const [overview, setOverview] = useState<Overview | null>(null);
   const navRef = useRef<HTMLElement>(null);
@@ -306,6 +312,7 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
         onChange={setMode}
         onIntent={warmThemeBand}
         elastic={false}
+        disabled={switching}
         items={themeOptions.map((option) => {
           const Icon = option.icon;
           return {

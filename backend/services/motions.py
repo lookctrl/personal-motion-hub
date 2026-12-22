@@ -13,6 +13,8 @@ import httpx
 import numpy as np
 
 from ..config import (
+    JXD_POSTER_DIR,
+    JXD_SOURCE_DIR,
     LIBRARY_DIR,
     REMOCN_DOCS_URL,
     REMOCN_LICENSE_URL,
@@ -162,6 +164,12 @@ def _decorate(row: dict[str, Any]) -> dict[str, Any]:
         "status": row["status"],
         "adoptedAt": row["adopted_at"],
         "localDir": row["local_dir"],
+        "prompt": row.get("prompt") or "",
+        "instructions": row.get("instructions") or "",
+        "params": json_loads(row.get("params_json"), {}),
+        "files": json_loads(row.get("files_json"), []),
+        "width": row.get("width"),
+        "height": row.get("height"),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -309,7 +317,7 @@ def search_motions(
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     order = (
         "ORDER BY (status='adopted') DESC, "
-        "CASE source WHEN 'shotcraft' THEN 0 ELSE 1 END, category, title"
+        "CASE source WHEN 'shotcraft' THEN 0 WHEN 'effects' THEN 1 WHEN 'shots' THEN 2 ELSE 3 END, category, title"
     )
     with db() as conn:
         rows = [dict(r) for r in conn.execute(f"SELECT * FROM motions {clause} {order}", params).fetchall()]
@@ -519,6 +527,53 @@ def _adopt_shotcraft(item: dict[str, Any], target_dir: Path, client: httpx.Clien
     }
 
 
+def _adopt_jxd(item: dict[str, Any], target_dir: Path) -> dict[str, Any]:
+    """Pin an effects / shots template from the local jxd snapshot into the formal library."""
+    files: list[str] = []
+    source_root = JXD_SOURCE_DIR.resolve()
+    for relative in item.get("files") or []:
+        src = (JXD_SOURCE_DIR / relative).resolve()
+        if not src.is_relative_to(source_root) or not src.is_file():
+            continue
+        dst = target_dir / "source" / relative
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        files.append(f"source/{relative}")
+    family = "effects" if item["source"] == "effects" else "shot-library"
+    license_src = JXD_SOURCE_DIR / family / "LICENSE"
+    if license_src.is_file():
+        shutil.copy2(license_src, target_dir / "LICENSE.txt")
+        files.append("LICENSE.txt")
+    preview_dir = target_dir / "preview"
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    poster_src = JXD_POSTER_DIR / f"{item['upstreamId']}.jpg"
+    if poster_src.is_file():
+        shutil.copy2(poster_src, preview_dir / "poster.jpg")
+    notes = {
+        "title": item["title"],
+        "prompt": item.get("prompt") or "",
+        "instructions": item.get("instructions") or "",
+        "params": item.get("params") or {},
+        "sourceUrl": item.get("sourceUrl"),
+        "codeUrls": item.get("codeUrls") or [],
+    }
+    (target_dir / "notes.json").write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "source": item["source"],
+        "files": files,
+        "fileCount": len(files),
+        "dependencies": item.get("dependencies") or [],
+        "posterCached": (preview_dir / "poster.jpg").is_file(),
+        "notes": "notes.json",
+        "license": item.get("license"),
+        "licenseUrl": item.get("licenseUrl"),
+        "upstreamRevision": item.get("upstreamRevision"),
+        "docsUrl": item.get("docsUrl"),
+        "upstream": "Jiangdaolai/jxd-vibemotion-library",
+        "fetchedAt": now_iso(),
+    }
+
+
 def adopt_motion(motion_id: str) -> dict[str, Any]:
     with db() as conn:
         row = conn.execute("SELECT * FROM motions WHERE id=?", (motion_id,)).fetchone()
@@ -538,6 +593,8 @@ def adopt_motion(motion_id: str) -> dict[str, Any]:
             manifest = _adopt_remocn(item, target_dir, client)
         elif item["source"] == "shotcraft":
             manifest = _adopt_shotcraft(item, target_dir, client)
+        elif item["source"] in {"effects", "shots"}:
+            manifest = _adopt_jxd(item, target_dir)
         else:
             raise RuntimeError("暂不支持该上游来源")
     manifest.update(

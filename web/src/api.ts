@@ -2,11 +2,20 @@ import type {
   CollectedVideo,
   DownloadJob,
   DownloaderSettings,
+  FontAsset,
+  FontFacets,
+  FontSearchResponse,
   Motion,
   MotionFacets,
   MotionSearchResponse,
   Overview,
   ReferenceFrame,
+  SoundAsset,
+  SoundFacets,
+  SoundSearchResponse,
+  StyleDetail,
+  StyleFacets,
+  StyleSearchResponse,
   SyncState,
   Work,
 } from "./types";
@@ -88,6 +97,24 @@ export const api = {
     update: (id: number, payload: { title?: string; description?: string; tags?: string[] }) =>
       request<Work>(`/api/works/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
     delete: (id: number) => request<{ ok: boolean }>(`/api/works/${id}`, { method: "DELETE" }),
+  },
+  styles: {
+    search: (params: { q?: string; group?: string; category?: string; limit?: number; offset?: number }) =>
+      request<StyleSearchResponse>(`/api/styles${queryString(params)}`),
+    facets: () => request<StyleFacets>("/api/styles/facets"),
+    detail: (id: string) => request<StyleDetail>(`/api/styles/${encodeURIComponent(id)}`),
+  },
+  fonts: {
+    search: (params: { q?: string; kind?: string; limit?: number; offset?: number }) =>
+      request<FontSearchResponse>(`/api/fonts${queryString(params)}`),
+    facets: () => request<FontFacets>("/api/fonts/facets"),
+    detail: (id: string) => request<FontAsset>(`/api/fonts/${encodeURIComponent(id)}`),
+  },
+  sounds: {
+    search: (params: { q?: string; scope?: string; origin?: string; category?: string; limit?: number; offset?: number }) =>
+      request<SoundSearchResponse>(`/api/sounds${queryString(params)}`),
+    facets: () => request<SoundFacets>("/api/sounds/facets"),
+    detail: (id: string) => request<SoundAsset>(`/api/sounds/${encodeURIComponent(id)}`),
   },
 };
 

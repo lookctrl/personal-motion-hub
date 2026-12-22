@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS motions (
     adopted_at TEXT,
     local_dir TEXT,
     adopted_manifest_json TEXT,
+    prompt TEXT DEFAULT '',
+    instructions TEXT DEFAULT '',
+    params_json TEXT DEFAULT '{}',
+    files_json TEXT DEFAULT '[]',
+    width INTEGER,
+    height INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -215,7 +221,111 @@ CREATE TABLE IF NOT EXISTS settings (
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Visual styles: Atlas reference effects, palettes, themes and studio styles
+-- imported from jxd-vibemotion-library.
+CREATE TABLE IF NOT EXISTS styles (
+    id TEXT PRIMARY KEY,
+    origin TEXT NOT NULL DEFAULT '',
+    group_key TEXT NOT NULL DEFAULT 'atlas',
+    category TEXT NOT NULL DEFAULT '',
+    category_label TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    title_zh TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    prompt TEXT NOT NULL DEFAULT '',
+    body_json TEXT NOT NULL DEFAULT '[]',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    palette_json TEXT NOT NULL DEFAULT '{}',
+    tokens_json TEXT NOT NULL DEFAULT '{}',
+    source_text TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    poster_url TEXT,
+    source_url TEXT,
+    license TEXT NOT NULL DEFAULT '',
+    license_url TEXT NOT NULL DEFAULT '',
+    attribution TEXT NOT NULL DEFAULT '',
+    upstream_revision TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_styles_group ON styles(group_key);
+CREATE INDEX IF NOT EXISTS idx_styles_category ON styles(category);
+
+CREATE TABLE IF NOT EXISTS style_embeddings (
+    style_id TEXT PRIMARY KEY REFERENCES styles(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    doc_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fonts (
+    id TEXT PRIMARY KEY,
+    origin TEXT NOT NULL DEFAULT '',
+    family TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    description_zh TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    version TEXT NOT NULL DEFAULT '',
+    dependencies_json TEXT NOT NULL DEFAULT '{}',
+    call_json TEXT NOT NULL DEFAULT '{}',
+    media_url TEXT,
+    source_text TEXT NOT NULL DEFAULT '',
+    source_url TEXT,
+    license TEXT NOT NULL DEFAULT '',
+    license_url TEXT NOT NULL DEFAULT '',
+    attribution TEXT NOT NULL DEFAULT '',
+    upstream_revision TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sounds (
+    id TEXT PRIMARY KEY,
+    origin TEXT NOT NULL DEFAULT '',
+    local INTEGER NOT NULL DEFAULT 0,
+    category TEXT NOT NULL DEFAULT '',
+    category_label TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    title_zh TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    duration_seconds REAL,
+    license TEXT NOT NULL DEFAULT '',
+    license_url TEXT NOT NULL DEFAULT '',
+    page_url TEXT NOT NULL DEFAULT '',
+    preview_url TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    credit TEXT NOT NULL DEFAULT '',
+    file_url TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sounds_local ON sounds(local);
+CREATE INDEX IF NOT EXISTS idx_sounds_category ON sounds(category);
 """
+
+MOTION_EXTRA_COLUMNS: dict[str, str] = {
+    "prompt": "TEXT DEFAULT ''",
+    "instructions": "TEXT DEFAULT ''",
+    "params_json": "TEXT DEFAULT '{}'",
+    "files_json": "TEXT DEFAULT '[]'",
+    "width": "INTEGER",
+    "height": "INTEGER",
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Additive migrations for databases created before a column existed."""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(motions)").fetchall()}
+    for column, ddl in MOTION_EXTRA_COLUMNS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE motions ADD COLUMN {column} {ddl}")
 
 
 def init_db() -> None:
@@ -223,6 +333,7 @@ def init_db() -> None:
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()

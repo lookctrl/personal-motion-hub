@@ -18,6 +18,7 @@ export type ThemeMode = "light" | "dark" | "system";
 type ThemeContextValue = {
   mode: ThemeMode;
   resolved: GlassTheme;
+  switching: boolean;
   setMode: (mode: ThemeMode, control?: HTMLElement) => void;
 };
 
@@ -43,11 +44,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
   });
   const [systemDark, setSystemDark] = useState(systemPrefersDark);
+  const [switching, setSwitching] = useState(false);
   const resolvedRef = useRef<GlassTheme | null>(null);
   const modeRef = useRef(mode);
   const systemDarkRef = useRef(systemDark);
   const commitIdRef = useRef(0);
   const freezeTokenRef = useRef(0);
+  const switchingRef = useRef(false);
+  const switchWatchdogRef = useRef<number | null>(null);
   modeRef.current = mode;
   systemDarkRef.current = systemDark;
 
@@ -56,6 +60,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     const listener = (event: MediaQueryListEvent) => setSystemDark(event.matches);
     media.addEventListener("change", listener);
     return () => media.removeEventListener("change", listener);
+  }, []);
+
+  useEffect(() => () => {
+    if (switchWatchdogRef.current !== null) window.clearTimeout(switchWatchdogRef.current);
   }, []);
 
   const resolved: GlassTheme = mode === "system" ? (systemDark ? "dark" : "light") : mode;
@@ -76,6 +84,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setMode = useCallback((next: ThemeMode, control?: HTMLElement) => {
+    // One theme sweep at a time: clicks while the last turn is still playing are ignored.
+    if (switchingRef.current) return;
     const nextResolved: GlassTheme = next === "system"
       ? (systemDarkRef.current ? "dark" : "light")
       : next;
@@ -106,16 +116,32 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    if (control && !prefersReducedMotion() && !document.hidden) {
-      turnThemeWithBand(nextResolved, control, () => commit(true));
-    } else {
+    if (!control || prefersReducedMotion() || document.hidden) {
       commit(false);
+      return;
     }
+
+    switchingRef.current = true;
+    setSwitching(true);
+    let unlocked = false;
+    const unlock = () => {
+      if (unlocked) return;
+      unlocked = true;
+      if (switchWatchdogRef.current !== null) {
+        window.clearTimeout(switchWatchdogRef.current);
+        switchWatchdogRef.current = null;
+      }
+      switchingRef.current = false;
+      setSwitching(false);
+    };
+    // Safety net: an unexpected engine failure must never leave the switch permanently disabled.
+    switchWatchdogRef.current = window.setTimeout(unlock, 8000);
+    turnThemeWithBand(nextResolved, control, () => commit(true), unlock);
   }, [releaseSweepFreeze]);
 
   const value = useMemo<ThemeContextValue>(
-    () => ({ mode, resolved, setMode }),
-    [mode, resolved, setMode],
+    () => ({ mode, resolved, switching, setMode }),
+    [mode, resolved, switching, setMode],
   );
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

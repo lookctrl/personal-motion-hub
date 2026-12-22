@@ -133,6 +133,8 @@ def _document_text(row: dict[str, Any]) -> str:
         row.get("summary") or "",
         row.get("energy") or "",
         tags,
+        row.get("prompt") or "",
+        row.get("instructions") or "",
     ]
     return "passage: " + " \n".join(part for part in parts if part).strip()
 

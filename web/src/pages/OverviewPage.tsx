@@ -3,27 +3,24 @@ import { Link } from "react-router-dom";
 import {
   Activity,
   ArrowUpRight,
-  Bookmark,
   Check,
-  CirclePlay,
   CloudDownload,
   Copy,
-  Layers3,
   LoaderCircle,
   RefreshCw,
-  Sparkles,
-  Upload,
 } from "lucide-react";
 import { api, notifyDataChanged } from "../api";
 import { MotionStagger } from "../components/MotionStagger";
 import { StatCard } from "../components/StatCard";
 import { useToast } from "../components/Toast";
-import type { Activity as ActivityItem, Overview } from "../types";
+import type { Overview } from "../types";
 import { compactNumber, relativeTime, titleForToday } from "../utils";
 
 const SOURCE_COLORS: Record<string, string> = {
   remocn: "var(--orange)",
   shotcraft: "var(--green)",
+  effects: "var(--blue)",
+  shots: "var(--yellow)",
   other: "var(--blue)",
 };
 
@@ -144,14 +141,6 @@ function SourceDonut({ sources }: { sources: Overview["sources"] }) {
   );
 }
 
-function activityIcon(item: ActivityItem) {
-  if (item.kind === "motion") return Layers3;
-  if (item.kind === "works") return CirclePlay;
-  if (item.kind === "collected" || item.kind === "download") return Bookmark;
-  if (item.kind === "agent") return Sparkles;
-  return Activity;
-}
-
 export function OverviewPage() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -264,6 +253,33 @@ export function OverviewPage() {
         <StatCard label="已上作品集" value={counts.works} />
       </MotionStagger>
 
+      <MotionStagger className="asset-strip" from="center">
+        <Link className="asset-link" to="/styles">
+          <span className="asset-copy">
+            <span>视觉风格</span>
+            <strong>{compactNumber(counts.styles)}</strong>
+            <small>{counts.stylesAtlas} 条图谱 · {counts.stylesPalette} 套配色主题</small>
+          </span>
+          <ArrowUpRight size={15} />
+        </Link>
+        <Link className="asset-link" to="/fonts">
+          <span className="asset-copy">
+            <span>字体</span>
+            <strong>{compactNumber(counts.fonts)}</strong>
+            <small>{counts.fontsBundled} 随附字形 · {counts.fontsSystem} 本机字体</small>
+          </span>
+          <ArrowUpRight size={15} />
+        </Link>
+        <Link className="asset-link" to="/sounds">
+          <span className="asset-copy">
+            <span>音效</span>
+            <strong>{compactNumber(counts.sounds)}</strong>
+            <small>{counts.soundsLocal} 本地可试听 · {counts.soundsOnline} 外站索引</small>
+          </span>
+          <ArrowUpRight size={15} />
+        </Link>
+      </MotionStagger>
+
       <section className="overview-grid main-charts">
         <div className="panel chart-panel">
           <div className="panel-head">
@@ -299,19 +315,15 @@ export function OverviewPage() {
             </div>
           ) : (
             <div className="activity-list">
-              {overview.recent.slice(0, 7).map((item) => {
-                const Icon = activityIcon(item);
-                return (
-                  <div className="activity-row" key={item.id}>
-                    <span className={`activity-icon kind-${item.kind}`}><Icon size={15} /></span>
-                    <div className="activity-copy">
-                      <strong>{item.message || item.action}</strong>
-                      <span>{item.actor === "agent" ? "Agent" : item.actor === "system" ? "系统" : "你"} · {relativeTime(item.createdAt)}</span>
-                    </div>
-                    {item.actor === "agent" ? <span className="ai-tag">AI</span> : null}
+              {overview.recent.slice(0, 7).map((item) => (
+                <div className="activity-row" key={item.id}>
+                  <div className="activity-copy">
+                    <strong>{item.message || item.action}</strong>
+                    <span>{item.actor === "agent" ? "Agent" : item.actor === "system" ? "系统" : "你"} · {relativeTime(item.createdAt)}</span>
                   </div>
-                );
-              })}
+                  {item.actor === "agent" ? <span className="ai-tag">AI</span> : null}
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -321,17 +333,14 @@ export function OverviewPage() {
             <div className="panel-head"><div><h2>快捷操作</h2></div></div>
             <MotionStagger className="quick-grid">
               <Link className="quick-action" to="/motions">
-                <span className="quick-icon orange"><Layers3 size={17} /></span>
                 <span><strong>动效素材库</strong></span>
                 <ArrowUpRight size={15} />
               </Link>
               <Link className="quick-action" to="/collected">
-                <span className="quick-icon blue"><Bookmark size={18} /></span>
                 <span><strong>优秀视频集</strong></span>
                 <ArrowUpRight size={15} />
               </Link>
               <Link className="quick-action" to="/works">
-                <span className="quick-icon yellow"><Upload size={18} /></span>
                 <span><strong>添加作品</strong></span>
                 <ArrowUpRight size={15} />
               </Link>
@@ -340,7 +349,6 @@ export function OverviewPage() {
 
           <div className="panel agent-panel">
             <div className="agent-head">
-              <span className="agent-mark"><Sparkles size={16} /></span>
               <div><strong>Agent 接入</strong><span>127.0.0.1:4780</span></div>
               <span className="online-pill"><i /> 在线</span>
             </div>

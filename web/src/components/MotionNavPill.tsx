@@ -16,6 +16,7 @@ type MotionNavPillProps<T extends string> = {
   onChange: (value: T, control?: HTMLButtonElement) => void;
   onIntent?: () => void;
   elastic?: boolean;
+  disabled?: boolean;
   ariaLabel: string;
   className?: string;
 };
@@ -45,6 +46,7 @@ export function MotionNavPill<T extends string>({
   onChange,
   onIntent,
   elastic = true,
+  disabled = false,
   ariaLabel,
   className = "",
 }: MotionNavPillProps<T>) {
@@ -150,6 +152,7 @@ export function MotionNavPill<T extends string>({
   }, []);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     let nextIndex = activeIndex;
@@ -168,7 +171,8 @@ export function MotionNavPill<T extends string>({
       ref={rootRef}
       role="tablist"
       aria-label={ariaLabel}
-      className={`motion-nav-pill ${className}`}
+      aria-busy={disabled || undefined}
+      className={`motion-nav-pill ${className} ${disabled ? "is-busy" : ""}`.trim()}
       onKeyDown={onKeyDown}
     >
       <span ref={pillRef} className="motion-nav-pill-thumb" aria-hidden="true" />
@@ -184,6 +188,7 @@ export function MotionNavPill<T extends string>({
           aria-selected={item.value === value}
           title={item.title}
           tabIndex={item.value === value ? 0 : -1}
+          disabled={disabled}
           className={item.value === value ? "active" : ""}
           onPointerEnter={onIntent}
           onFocus={onIntent}

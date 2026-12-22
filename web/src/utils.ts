@@ -50,6 +50,8 @@ export function relativeTime(iso?: string | null): string {
 export function sourceLabel(source: string): string {
   if (source === "remocn") return "Remocn";
   if (source === "shotcraft") return "video-shotcraft";
+  if (source === "effects") return "视频特效";
+  if (source === "shots") return "讲解镜头";
   return source;
 }
 

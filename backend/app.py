@@ -22,6 +22,7 @@ from .config import (
     COLLECTED_PROXY_DIR,
     COOKIE_FILE,
     DATA_DIR,
+    JXD_DIR,
     REMOCN_THUMB_DIR,
     SHOTCRAFT_MEDIA_DIR,
     SHOTCRAFT_POSTER_DIR,
@@ -45,6 +46,19 @@ from .services.collected import (
 )
 from .services.downloader import download_manager, extract_urls
 from .services.embeddings import embeddings_status
+from .services.jxd_library import import_state
+from .services.library_assets import (
+    font_facets,
+    get_font,
+    get_sound,
+    get_style,
+    library_counts,
+    search_fonts,
+    search_sounds,
+    search_styles,
+    sound_facets,
+    style_facets,
+)
 from .services.motions import (
     adopt_motion,
     get_motion,
@@ -103,6 +117,7 @@ def api_health() -> dict[str, Any]:
             "collected": conn.execute("SELECT COUNT(*) AS n FROM collected_videos").fetchone()["n"],
             "works": conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"],
         }
+    counts.update(library_counts())
     return {
         "ok": True,
         "name": "Personal Motion Hub",
@@ -112,7 +127,16 @@ def api_health() -> dict[str, Any]:
         "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
         "dataDir": str(DATA_DIR),
         "sync": SYNC_STATE,
+        "jxd": import_state(),
     }
+
+
+SOURCE_LABELS: dict[str, str] = {
+    "remocn": "Remocn",
+    "shotcraft": "video-shotcraft",
+    "effects": "视频特效",
+    "shots": "讲解镜头",
+}
 
 
 @app.get("/api/overview")
@@ -156,11 +180,12 @@ def api_overview() -> dict[str, Any]:
             "works": works,
             "activeJobs": job_counts["active"],
             "failedJobs": job_counts["failed"],
+            **library_counts(),
         },
         "sources": [
             {
                 "key": row["source"],
-                "label": "Remocn" if row["source"] == "remocn" else "video-shotcraft" if row["source"] == "shotcraft" else row["source"],
+                "label": SOURCE_LABELS.get(row["source"], row["source"]),
                 "count": row["n"],
                 "adopted": row["adopted"] or 0,
             }
@@ -186,6 +211,7 @@ def api_overview() -> dict[str, Any]:
         ],
         "semantic": embeddings_status(),
         "sync": SYNC_STATE,
+        "jxd": import_state(),
     }
 
 
@@ -295,6 +321,126 @@ def api_motion_unadopt(motion_id: str) -> dict[str, Any]:
         return unadopt_motion(motion_id)
     except KeyError as exc:
         raise _fail_not_found("动效素材") from exc
+
+
+# ---------------------------------------------------------------------------
+# Visual styles, fonts and sounds (imported from jxd-vibemotion-library)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/styles/facets")
+def api_style_facets() -> dict[str, Any]:
+    return style_facets()
+
+
+@app.get("/api/styles")
+def api_styles(
+    q: str = "",
+    group: str = Query("", pattern="^(|all|atlas|palette)$"),
+    category: str = "",
+    limit: int = Query(24, ge=1, le=80),
+    offset: int = Query(0, ge=0),
+    x_pmh_actor: str | None = Header(default=None),
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    result = search_styles(q, group="" if group == "all" else group, category=category, limit=limit, offset=offset)
+    if actor_from(x_pmh_actor) == "agent":
+        log_activity(
+            "agent",
+            "style_search",
+            actor="agent",
+            message=f"检索视觉风格：{q or '浏览风格库'}",
+            meta={
+                "query": q,
+                "group": group,
+                "category": category,
+                "resultCount": result["total"],
+                "elapsedMs": int((time.perf_counter() - started) * 1000),
+            },
+        )
+    return result
+
+
+@app.get("/api/styles/{style_id}")
+def api_style_detail(style_id: str, x_pmh_actor: str | None = Header(default=None)) -> dict[str, Any]:
+    item = get_style(style_id)
+    if not item:
+        raise _fail_not_found("视觉风格")
+    if actor_from(x_pmh_actor) == "agent":
+        log_activity("agent", "style_show", actor="agent", target_id=style_id, message=f"查看视觉风格：{item['title']}")
+    return item
+
+
+@app.get("/api/fonts/facets")
+def api_font_facets() -> dict[str, Any]:
+    return font_facets()
+
+
+@app.get("/api/fonts")
+def api_fonts(
+    q: str = "",
+    kind: str = Query("", pattern="^(|all|bundled|system)$"),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    x_pmh_actor: str | None = Header(default=None),
+) -> dict[str, Any]:
+    result = search_fonts(q, kind="" if kind == "all" else kind, limit=limit, offset=offset)
+    if actor_from(x_pmh_actor) == "agent":
+        log_activity(
+            "agent",
+            "font_search",
+            actor="agent",
+            message=f"检索字体：{q or '浏览字体库'}",
+            meta={"query": q, "kind": kind, "resultCount": result["total"]},
+        )
+    return result
+
+
+@app.get("/api/fonts/{font_id}")
+def api_font_detail(font_id: str, x_pmh_actor: str | None = Header(default=None)) -> dict[str, Any]:
+    item = get_font(font_id)
+    if not item:
+        raise _fail_not_found("字体")
+    if actor_from(x_pmh_actor) == "agent":
+        log_activity("agent", "font_show", actor="agent", target_id=font_id, message=f"查看字体：{item['family']}")
+    return item
+
+
+@app.get("/api/sounds/facets")
+def api_sound_facets() -> dict[str, Any]:
+    return sound_facets()
+
+
+@app.get("/api/sounds")
+def api_sounds(
+    q: str = "",
+    scope: str = Query("all", pattern="^(all|local|online)$"),
+    origin: str = "",
+    category: str = "",
+    limit: int = Query(48, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    x_pmh_actor: str | None = Header(default=None),
+) -> dict[str, Any]:
+    result = search_sounds(q, scope=scope, origin=origin, category=category, limit=limit, offset=offset)
+    if actor_from(x_pmh_actor) == "agent":
+        log_activity(
+            "agent",
+            "sound_search",
+            actor="agent",
+            message=f"检索音效：{q or '浏览音效库'}",
+            meta={"query": q, "scope": scope, "category": category, "resultCount": result["total"]},
+        )
+    return result
+
+
+@app.get("/api/sounds/{sound_id}")
+def api_sound_detail(sound_id: str, x_pmh_actor: str | None = Header(default=None)) -> dict[str, Any]:
+    item = get_sound(sound_id)
+    if not item:
+        raise _fail_not_found("音效")
+    if actor_from(x_pmh_actor) == "agent":
+        log_activity("agent", "sound_show", actor="agent", target_id=sound_id, message=f"查看音效：{item['titleZh'] or item['title']}")
+    return item
 
 
 # ---------------------------------------------------------------------------
@@ -661,6 +807,7 @@ for route, directory in [
     ("/media/upstream/remocn/thumbs", REMOCN_THUMB_DIR),
     ("/media/upstream/shotcraft/media", SHOTCRAFT_MEDIA_DIR),
     ("/media/upstream/shotcraft/posters", SHOTCRAFT_POSTER_DIR),
+    ("/media/upstream/jxd", JXD_DIR),
     ("/media/collected", COLLECTED_DIR),
     ("/media/works", WORKS_DIR),
 ]:
