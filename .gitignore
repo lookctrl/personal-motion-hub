@@ -6,6 +6,11 @@ __pycache__/
 web/node_modules/
 web/dist/
 *.tsbuildinfo
+renderer/node_modules/
+renderer/public/render-assets/
+renderer/out/
+renderer/src/pmh-runtime/assets/
+renderer/src/pmh-runtime/entries/
 
 data/motion_hub.sqlite3*
 data/upstream/remocn/llms-components.txt
@@ -21,5 +26,10 @@ data/works/
 data/models/
 data/config/
 data/tmp/
+data/studio/
+data/*.log
 
 .DS_Store
+
+# Local design and implementation notes are intentionally not uploaded.
+docs/
