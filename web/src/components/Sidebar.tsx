@@ -1,3 +1,4 @@
+import {warmMusicLibrary} from "../pages/BgmPage";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { animate, createScope, createSpring, type Scope } from "animejs";
@@ -8,10 +9,13 @@ import {
   Clapperboard,
   LayoutDashboard,
   Layers3,
+  Music2,
   Monitor,
   Moon,
   Palette,
   Search,
+  Settings,
+  Sparkles,
   Sun,
   Type,
 } from "lucide-react";
@@ -49,10 +53,12 @@ function snapPlate(plate: HTMLElement, rect: PlateRect, opacity: number): void {
 
 const navigation = [
   { to: "/", label: "工作台总览", icon: LayoutDashboard, end: true, badge: null },
+  { to: "/studio", label: "动效工作台", icon: Sparkles, end: false, badge: null },
   { to: "/motions", label: "动效素材库", icon: Layers3, end: false, badge: "motions" },
   { to: "/styles", label: "视觉风格", icon: Palette, end: false, badge: null },
   { to: "/fonts", label: "字体", icon: Type, end: false, badge: null },
   { to: "/sounds", label: "音效", icon: AudioLines, end: false, badge: null },
+  { to: "/bgm", label: "背景音乐", icon: Music2, end: false, badge: null },
   { to: "/works", label: "已上作品集", icon: CirclePlay, end: false, badge: "works" },
   { to: "/collected", label: "优秀视频集", icon: Bookmark, end: false, badge: "collected" },
 ] as const;
@@ -77,9 +83,13 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
   const hoverVisibleRef = useRef(false);
   const activeInitializedRef = useRef(false);
   const activeIndex = navigation.findIndex((item) =>
-    item.end ? location.pathname === item.to : location.pathname === item.to || location.pathname.startsWith(`${item.to}/`),
+    item.end
+      ? location.pathname === item.to
+      : location.pathname === item.to ||
+        location.pathname.startsWith(`${item.to}/`) ||
+        (item.to === "/studio" && location.pathname === "/studio-legacy"),
   );
-  const activeNavIndex = activeIndex >= 0 ? activeIndex : 0;
+  const activeNavIndex = activeIndex;
   const activeIndexRef = useRef(activeNavIndex);
   activeIndexRef.current = activeNavIndex;
 
@@ -119,7 +129,13 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
   useLayoutEffect(() => {
     const plate = activePlateRef.current;
     const item = itemRefs.current[activeNavIndex];
-    if (!plate || !item) return;
+    if (!plate) return;
+    if (activeNavIndex < 0 || !item) {
+      activeAnimRef.current?.pause();
+      activeAnimRef.current = null;
+      plate.style.opacity = "0";
+      return;
+    }
     const rect = measureItem(item);
     activeAnimRef.current?.pause();
     activeAnimRef.current = null;
@@ -150,9 +166,11 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
       hoverAnimRef.current?.pause();
       hoverAnimRef.current = null;
       hoverVisibleRef.current = false;
-      if (plate && item) {
+      if (plate && item && activeIndexRef.current >= 0) {
         snapPlate(plate, measureItem(item), 1);
         activeInitializedRef.current = true;
+      } else if (plate) {
+        plate.style.opacity = "0";
       }
       if (hoverPlate) hoverPlate.style.opacity = "0";
     };
@@ -282,6 +300,7 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
               }}
               className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}
               onPointerEnter={(event) => {
+                if (item.to==="/bgm")warmMusicLibrary();
                 if (event.pointerType && event.pointerType !== "mouse" && event.pointerType !== "pen") return;
                 moveHoverPlate(index);
               }}
@@ -297,13 +316,14 @@ export function Sidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
 
       <div className="sidebar-spacer" />
 
-      <div className="sidebar-status">
+      <NavLink className="sidebar-status" to="/settings">
         <div className="local-avatar">V</div>
         <div className="local-copy">
           <strong>本地工作台</strong>
           <span><i className="status-dot" /> 127.0.0.1 · 在线</span>
         </div>
-      </div>
+        <Settings className="sidebar-settings-icon" size={15} />
+      </NavLink>
 
       <MotionNavPill
         className="theme-switch"

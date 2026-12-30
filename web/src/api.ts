@@ -1,5 +1,6 @@
 import type {
   CollectedVideo,
+  BackgroundMusic,
   DownloadJob,
   DownloaderSettings,
   FontAsset,
@@ -13,11 +14,30 @@ import type {
   SoundAsset,
   SoundFacets,
   SoundSearchResponse,
+  StudioBrief,
+  StudioCatalog,
+  StudioConversation,
+  StudioConversationSummary,
+  StudioFinalReview,
+  StudioProject,
+  StudioProviderCatalog,
+  StudioRenderJob,
+  WorkspaceProject,
+  VideoSpec,
+  ConversationItem,
+  ChatFile,
+  ChatCatalog,
+  WorkspaceEvent,
+  WorkspaceRender,
+  WorkspaceSettings,
+  CodexConnection,
   StyleDetail,
   StyleFacets,
   StyleSearchResponse,
   SyncState,
   Work,
+  PlatformSettings,
+  MusicGenerationSettings,
 } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -62,6 +82,25 @@ export const api = {
     }) => request<MotionSearchResponse>(`/api/motions${queryString(params)}`),
     facets: () => request<MotionFacets>("/api/motions/facets"),
     detail: (id: string) => request<Motion>(`/api/motions/${encodeURIComponent(id)}?include_adoption=true`),
+    auditRuntime: (id: string) =>
+      request<Motion>(`/api/motions/${encodeURIComponent(id)}/runtime-audit`, {
+        method: "POST",
+        body: "{}",
+      }),
+    smokeRender: (id: string) =>
+      request<{
+        motion: Motion;
+        smoke: {
+          durationSeconds?: number | null;
+          width?: number | null;
+          height?: number | null;
+          fps?: number | null;
+          filesize?: number | null;
+        };
+      }>(`/api/motions/${encodeURIComponent(id)}/smoke-render`, {
+        method: "POST",
+        body: "{}",
+      }),
     adopt: (id: string) => request<Motion>(`/api/motions/${encodeURIComponent(id)}/adopt`, { method: "POST", body: "{}" }),
     unadopt: (id: string) => request<Motion>(`/api/motions/${encodeURIComponent(id)}/adopt`, { method: "DELETE" }),
     triggerSync: () => request<{ started: boolean; sync: SyncState }>("/api/motions/sync", { method: "POST", body: "{}" }),
@@ -85,6 +124,11 @@ export const api = {
       request<{ videoId: number; frames: ReferenceFrame[]; video: CollectedVideo }>(`/api/collected/${id}/frames`, {
         method: "POST",
         body: JSON.stringify({ count, timestamps }),
+      }),
+    analyze: (id: number) =>
+      request<CollectedVideo>(`/api/collected/${id}/analyze`, {
+        method: "POST",
+        body: "{}",
       }),
     settings: () => request<DownloaderSettings>("/api/settings/downloader"),
     saveSettings: (payload: { cookieMode: string; browser: string; cookieText?: string }) =>
@@ -115,6 +159,271 @@ export const api = {
       request<SoundSearchResponse>(`/api/sounds${queryString(params)}`),
     facets: () => request<SoundFacets>("/api/sounds/facets"),
     detail: (id: string) => request<SoundAsset>(`/api/sounds/${encodeURIComponent(id)}`),
+  },
+  bgm: {
+    list: (params: { q?: string; origin?: string; limit?: number; offset?: number }) =>
+      request<{ items: BackgroundMusic[]; total: number; limit: number; offset: number }>(
+        `/api/bgm${queryString(params)}`,
+      ),
+    detail: (id: string) => request<BackgroundMusic>(`/api/bgm/${encodeURIComponent(id)}`),
+    upload: (form: FormData) =>
+      request<BackgroundMusic>("/api/bgm/upload", { method: "POST", body: form }),
+    fromUrl: (payload: {
+      url: string;
+      title?: string;
+      artist?: string;
+      tags?: string[];
+      notes?: string;
+    }) =>
+      request<BackgroundMusic>("/api/bgm/url", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    generate: (payload: {
+      confirmedByUser: boolean;
+      prompt: string;
+      durationSeconds: number;
+      title?: string;
+      tags?: string[];
+    }) =>
+      request<BackgroundMusic>("/api/bgm/generate", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    update: (
+      id: string,
+      payload: {
+        title?: string;
+        artist?: string;
+          tags?: string[];
+        notes?: string;
+      },
+    ) =>
+      request<BackgroundMusic>(`/api/bgm/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }),
+    delete: (id: string) =>
+      request<{ ok: boolean }>(`/api/bgm/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  },
+  settings: {
+    get: () => request<PlatformSettings>("/api/settings"),
+    saveMusicGeneration: (payload: {
+      endpoint: string;
+      model: string;
+      apiKey: string;
+      timeoutSeconds: number;
+    }) =>
+      request<MusicGenerationSettings>("/api/settings/music-generation", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }),
+  },
+  studio: {
+    catalog: () => request<StudioCatalog>("/api/studio/catalog"),
+    providers: () => request<StudioProviderCatalog>("/api/studio/providers"),
+    conversations: () =>
+      request<{ items: StudioConversationSummary[] }>("/api/studio/conversations"),
+    conversation: (id: string) =>
+      request<StudioConversation>(`/api/studio/conversations/${encodeURIComponent(id)}`),
+    createConversation: (payload: { providerId: string; modelId: string; title?: string }) =>
+      request<StudioConversation>("/api/studio/conversations", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    startTurn: (
+      conversationId: string,
+      payload: { message: string; providerId: string; modelId: string },
+    ) =>
+      request<{ turn: StudioConversation["turns"][number]; conversation: StudioConversation }>(
+        `/api/studio/conversations/${encodeURIComponent(conversationId)}/turns`,
+        { method: "POST", body: JSON.stringify(payload) },
+      ),
+    cancelTurn: (conversationId: string, turnId: string) =>
+      request<StudioConversation>(
+        `/api/studio/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/cancel`,
+        { method: "POST", body: "{}" },
+      ),
+    materializeTurn: (conversationId: string, turnId: string) =>
+      request<{ project: StudioProject; conversation: StudioConversation }>(
+        `/api/studio/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/materialize`,
+        { method: "POST", body: "{}" },
+      ),
+    projects: () => request<{ items: StudioProject[]; total: number }>("/api/studio/projects"),
+    detail: (id: string) => request<StudioProject>(`/api/studio/projects/${encodeURIComponent(id)}`),
+    create: (brief: StudioBrief) =>
+      request<StudioProject>("/api/studio/projects", { method: "POST", body: JSON.stringify(brief) }),
+    update: (id: string, brief: StudioBrief) =>
+      request<StudioProject>(`/api/studio/projects/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: JSON.stringify(brief),
+      }),
+    uploadOutput: (id: string, form: FormData) =>
+      request<StudioProject>(`/api/studio/projects/${encodeURIComponent(id)}/outputs`, {
+        method: "POST",
+        body: form,
+      }),
+    startRender: (id: string) =>
+      request<StudioRenderJob>(`/api/studio/projects/${encodeURIComponent(id)}/render`, {
+        method: "POST",
+        body: "{}",
+      }),
+    renderStatus: (id: string) =>
+      request<StudioRenderJob>(`/api/studio/projects/${encodeURIComponent(id)}/render`),
+    cancelRender: (id: string) =>
+      request<StudioRenderJob>(
+        `/api/studio/projects/${encodeURIComponent(id)}/render/cancel`,
+        {
+          method: "POST",
+          body: "{}",
+        },
+      ),
+    approve: (
+      id: string,
+      payload: {
+        confirmedByUser: boolean;
+        title: string;
+        description: string;
+        tags: string[];
+      },
+    ) =>
+      request<{
+        review: StudioFinalReview;
+        work: Work;
+        project: StudioProject;
+        idempotent: boolean;
+      }>(`/api/studio/projects/${encodeURIComponent(id)}/approve`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    delete: (id: string) =>
+      request<{ ok: boolean }>(`/api/studio/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  },
+  workspaces: {
+    list: () => request<{ items: WorkspaceProject[]; total: number }>("/api/workspaces"),
+    history: (q = "",offset = 0,limit = 30) => request<{ items: ConversationItem[]; total: number }>("/api/workspaces/history"+queryString({q,offset,limit})),
+    detail: (id: string) => request<WorkspaceProject>(`/api/workspaces/${encodeURIComponent(id)}`),
+    create: (payload: Partial<VideoSpec> & {
+      title?: string;
+      prompt: string;
+      permission?: string;
+      modelId?: string;
+      reference?: { videoId?: number | null; url?: string; filePath?: string } | null;
+    }) =>
+      request<WorkspaceProject>("/api/workspaces", { method: "POST", body: JSON.stringify(payload) }),
+    update: (id: string, payload: { title?: string; permission?: string; modelId?: string; videoSpec?: VideoSpec }) =>
+      request<WorkspaceProject>(`/api/workspaces/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }),
+    delete: (id: string) =>
+      request<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    startTurn: (
+      id: string,
+      payload: {
+        message: string;
+        permission?: string;
+        modelId?: string;
+        attachments?: Record<string, unknown>;
+        dispatch?: "start" | "steer" | "queue";
+        turnId?: string;
+      },
+    ) =>
+      request<WorkspaceProject>(`/api/workspaces/${encodeURIComponent(id)}/turns`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    cancelTurn: (id: string, turnId: string) =>
+      request<{ ok: boolean; status: string }>(
+        `/api/workspaces/${encodeURIComponent(id)}/turns/${encodeURIComponent(turnId)}/cancel`,
+        { method: "POST", body: "{}" },
+      ),
+    events: (id: string, after: number) =>
+      request<{ items: WorkspaceEvent[]; running: boolean }>(
+        `/api/workspaces/${encodeURIComponent(id)}/events?after=${after}`,
+      ),
+    context: (id:string) => request<ChatCatalog>("/api/workspaces/"+id+"/context"),
+    skills: () => request<{skills:string[]}>("/api/workspaces/skills/catalog"),
+    queue: (id:string,entry:string,action:string, message="",turnId="") => request<WorkspaceProject>(
+      "/api/workspaces/"+id+"/queue/"+entry,{method:"POST",body:JSON.stringify({action,message,turnId})}),
+    fork: (id:string,turn:string) => request<WorkspaceProject>("/api/workspaces/"+id+"/fork/"+turn,{method:"POST",body:"{}"}),
+    upload: (id:string,file:File) => {
+      const form = new FormData();form.append("file",file);
+      return request<ChatFile>("/api/workspaces/"+id+"/attachments",{method:"POST",body:form});
+    },
+    frame: (id:string,revision:string,time:number,point?:{x:number;y:number}) => request<ChatFile>("/api/workspaces/"+id+"/frame",
+      {method:"POST",body:JSON.stringify({revision,time,...point})}),
+    fileDiff: (id:string,before:string,after:string,path:string) => request<{diff:string}>(
+      "/api/workspaces/"+id+"/file-diff"+queryString({before,after,path})),
+    resolveApproval: (id: string, approvalId: string, decision: string, response?: Record<string,unknown>) =>
+      request<{ id: string; status: string; decision: string }>(
+        `/api/workspaces/${encodeURIComponent(id)}/approvals/${encodeURIComponent(approvalId)}`,
+        { method: "POST", body: JSON.stringify({ decision, response }) },
+      ),
+    restore: (id: string, revisionId: string) =>
+      request<{ revision: unknown; workspace: WorkspaceProject }>(
+        `/api/workspaces/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+        { method: "POST", body: "{}" },
+      ),
+    diff: (id: string, fromRevision: string, toRevision: string) =>
+      request<{ from: string; to: string; added: string[]; modified: string[]; removed: string[];
+        specChange?: { before: VideoSpec; after: VideoSpec } }>(
+        `/api/workspaces/${encodeURIComponent(id)}/diff?from=${encodeURIComponent(fromRevision)}&to=${encodeURIComponent(toRevision)}`,
+      ),
+    saveVariables: (id: string, values: Record<string, unknown>) =>
+      request<{ variables: WorkspaceProject["variables"]; revision: unknown }>(
+        `/api/workspaces/${encodeURIComponent(id)}/variables`,
+        { method: "PUT", body: JSON.stringify({ values }) },
+      ),
+    startRender: (
+      id: string,
+      payload: { kind?: string; quality?: string; variables?: Record<string, unknown>; fps?: number; resolution?: string },
+    ) =>
+      request<WorkspaceRender>(`/api/workspaces/${encodeURIComponent(id)}/render`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    renderStatus: (id: string) => request<WorkspaceRender>(`/api/workspaces/${encodeURIComponent(id)}/render`),
+    cancelRender: (id: string) =>
+      request<WorkspaceRender>(`/api/workspaces/${encodeURIComponent(id)}/render/cancel`, {
+        method: "POST",
+        body: "{}",
+      }),
+    approve: (
+      id: string,
+      payload: { confirmedByUser: boolean; title: string; description: string; tags: string[]; renderId?: string },
+    ) =>
+      request<{ review: WorkspaceProject["review"]; work: Work; workspace: WorkspaceProject; updatedExistingWork: boolean }>(
+        `/api/workspaces/${encodeURIComponent(id)}/approve`,
+        { method: "POST", body: JSON.stringify(payload) },
+      ),
+    uploadReference: (file: File) => {
+      const form = new FormData();
+      form.append("file", file);
+      return request<{ filePath: string; name: string }>("/api/workspaces/reference-upload", {
+        method: "POST",
+        body: form,
+      });
+    },
+    saveConnection: (entry:Pick<CodexConnection,"name"|"command"|"home"> & {id?:string;activate:boolean}) => {
+      const {id,...payload}=entry;
+      return request<WorkspaceSettings["agent"]>("/api/workspaces/agent/connections"+(id?"/"+encodeURIComponent(id):""),{
+        method:id?"PUT":"POST",body:JSON.stringify(payload)});
+    },
+    activateConnection:(id:string)=>request<WorkspaceSettings["agent"]>("/api/workspaces/agent/connections/"+encodeURIComponent(id)+"/activate",{method:"POST",body:"{}"}),
+    settings: () => request<WorkspaceSettings>("/api/workspaces/settings"),
+    saveSettings: (payload: { projectsRoot: string }) =>
+      request<WorkspaceSettings>("/api/workspaces/settings", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }),
+    installSkill: () => request<{ installed: string[] }>("/api/workspaces/skill/install", { method: "POST", body: "{}" }),
+    legacyProjects: () => request<{ items: StudioProject[]; total: number }>("/api/studio/legacy/projects"),
+    convertLegacy: (oldProjectId: string) =>
+      request<WorkspaceProject>(`/api/workspaces/convert/${encodeURIComponent(oldProjectId)}`, {
+        method: "POST",
+        body: "{}",
+      }),
   },
 };
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Outlet } from "react-router-dom";
 import { CommandPalette } from "./CommandPalette";
 import { Sidebar } from "./Sidebar";
@@ -19,7 +19,9 @@ export function WorkbenchLayout() {
     <div className="workbench">
       <Sidebar onOpenCommand={() => setCommandOpen(true)} />
       <main className="main-shell">
-        <Outlet />
+        <Suspense fallback={<div className="page-loading">加载中…</div>}>
+          <Outlet />
+        </Suspense>
       </main>
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} />
     </div>

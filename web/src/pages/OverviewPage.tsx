@@ -278,6 +278,14 @@ export function OverviewPage() {
           </span>
           <ArrowUpRight size={15} />
         </Link>
+        <Link className="asset-link" to="/bgm">
+          <span className="asset-copy">
+            <span>背景音乐</span>
+            <strong>{compactNumber(counts.bgm)}</strong>
+            <small>{counts.bgm-counts.bgmGenerated} 首导入 · {counts.bgmGenerated} 首 AI 生成</small>
+          </span>
+          <ArrowUpRight size={15} />
+        </Link>
       </MotionStagger>
 
       <section className="overview-grid main-charts">
@@ -332,6 +340,10 @@ export function OverviewPage() {
           <div className="panel quick-panel">
             <div className="panel-head"><div><h2>快捷操作</h2></div></div>
             <MotionStagger className="quick-grid">
+              <Link className="quick-action" to="/studio">
+                <span><strong>动效工作台</strong></span>
+                <ArrowUpRight size={15} />
+              </Link>
               <Link className="quick-action" to="/motions">
                 <span><strong>动效素材库</strong></span>
                 <ArrowUpRight size={15} />
@@ -349,11 +361,12 @@ export function OverviewPage() {
 
           <div className="panel agent-panel">
             <div className="agent-head">
-              <div><strong>Agent 接入</strong><span>127.0.0.1:4780</span></div>
+              <div><strong>Agent 接入</strong><span>Codex App Server</span></div>
               <span className="online-pill"><i /> 在线</span>
             </div>
             <div className="agent-rows">
               <div><span>素材库</span><code>/api/motions</code></div>
+              <div><span>背景音乐</span><code>/api/bgm</code></div>
               <div><span>视频集</span><code>/api/collected</code></div>
               <div><span>作品集</span><code>/api/works</code></div>
               <div><span>语义索引</span><strong className={overview.semantic.ready ? "ok" : ""}>{semanticCopy}</strong></div>

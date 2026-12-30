@@ -1,8 +1,6 @@
 import { useId, useLayoutEffect, useRef } from "react";
-import { createSpring, createTimeline, stagger } from "animejs";
 import { Check, ChevronDown, X } from "lucide-react";
-import { clearMotionStyles, prefersReducedMotion } from "../motion";
-import { MOTION_TOKENS } from "../motionTokens";
+import { revealMenu } from "../motion";
 
 export type MotionFilterOption = {
   value: string;
@@ -22,8 +20,6 @@ type MotionFilterDropdownProps = {
   onChange: (value: string) => void;
 };
 
-type DropdownAnimation = ReturnType<typeof createTimeline>;
-
 export function MotionFilterDropdown({
   label,
   hint,
@@ -37,57 +33,29 @@ export function MotionFilterDropdown({
 }: MotionFilterDropdownProps) {
   const popoverId = useId();
   const popoverRef = useRef<HTMLDivElement>(null);
-  const timelineRef = useRef<DropdownAnimation | null>(null);
   const selected = options.find((option) => option.value === value) ?? options[0];
 
   useLayoutEffect(() => {
     if (!open) return;
     const popover = popoverRef.current;
     if (!popover) return;
-    timelineRef.current?.cancel();
+    const stop = revealMenu(popover);
     const chips = Array.from(popover.querySelectorAll<HTMLElement>("[data-filter-option]"));
-
-    if (prefersReducedMotion()) {
-      clearMotionStyles([popover, ...chips]);
-      return;
-    }
-
-    popover.style.opacity = "0";
-    popover.style.transform = "translateY(-10px) scale(0.97)";
-    chips.forEach((chip) => {
-      chip.style.opacity = "0";
-      chip.style.transform = "translateY(8px)";
-    });
-
-    const timeline = createTimeline();
-    timeline.add(
-      popover,
-      {
-        opacity: [0, 1],
-        y: [-10, 0],
-        scale: [0.97, 1],
-        ease: createSpring(MOTION_TOKENS.surfaceSpring),
-      },
-      0,
-    );
-    if (chips.length) {
-      const step = Math.min(24, 240 / Math.max(1, chips.length - 1));
-      timeline.add(
-        chips,
-        {
-          opacity: [0, 1],
-          y: [8, 0],
-          delay: stagger(step),
-          duration: 210,
-          ease: "outCubic",
-        },
-        35,
-      );
-    }
-    timelineRef.current = timeline;
+    // Scaling inwards leaves each chip inside the grid's scroll bounds.
+    const anims = matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? []
+      : chips.slice(0, 24).map((chip, i) =>
+          chip.animate(
+            [
+              { opacity: 0, transform: "scale(.94)" },
+              { opacity: 1, transform: "scale(1)" },
+            ],
+            { duration: 225, delay: 36 + i * 9, easing: "cubic-bezier(.2,.76,.25,1)", fill: "backwards" },
+          ),
+        );
     return () => {
-      timeline.cancel();
-      if (timelineRef.current === timeline) timelineRef.current = null;
+      stop();
+      anims.forEach((a) => a.cancel());
     };
   }, [open]);
 
@@ -120,7 +88,12 @@ export function MotionFilterDropdown({
               <strong>{label}</strong>
               <span>{hint}</span>
             </div>
-            <button type="button" className="icon-button ghost tiny" onClick={onClose} aria-label={`关闭${label}筛选`}>
+            <button
+              type="button"
+              className="icon-button ghost tiny"
+              onClick={onClose}
+              aria-label={`关闭${label}筛选`}
+            >
               <X size={14} />
             </button>
           </div>

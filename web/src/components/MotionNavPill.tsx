@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { animate, createScope, createSpring, type Scope } from "animejs";
+import { animate, createScope, spring, type Scope } from "animejs";
 import { prefersReducedMotion } from "../motion";
 import { MOTION_TOKENS } from "../motionTokens";
 
@@ -114,12 +114,12 @@ export function MotionNavPill<T extends string>({
         height: button.offsetHeight,
         opacity: 1,
         scaleX: elastic ? [startScaleX, 1.13, 1] : 1,
-        ease: createSpring(MOTION_TOKENS.spring),
+        ease: spring(MOTION_TOKENS.spring),
       });
       if (elastic) {
         buttonAnimRef.current = animate(button, {
           scale: [0.95, 1.04, 1],
-          ease: createSpring(MOTION_TOKENS.microSpring),
+          ease: spring(MOTION_TOKENS.microSpring),
         });
       }
     });

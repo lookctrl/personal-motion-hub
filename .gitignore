@@ -3,7 +3,27 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# Local environments, credentials, and editor preferences
+.env
+.env.*
+!.env.example
+.npmrc
+.idea/
+.vscode/
+.codex/
+.tcodex/
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+cookies.txt
+
 web/node_modules/
+web/vendor/reasoning-effort-slider/node_modules/
+web/vendor/reasoning-effort-slider/dist/
+hf-worker/node_modules/
+data/bgm/
 web/dist/
 *.tsbuildinfo
 renderer/node_modules/
@@ -13,6 +33,11 @@ renderer/src/pmh-runtime/assets/
 renderer/src/pmh-runtime/entries/
 
 data/motion_hub.sqlite3*
+data/*.db*
+data/*.sqlite*
+data/backups/
+data/projects/
+/projects/
 data/upstream/remocn/llms-components.txt
 data/upstream/remocn/thumbs/
 data/upstream/shotcraft/gallery-media.zip

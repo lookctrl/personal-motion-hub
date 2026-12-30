@@ -33,6 +33,13 @@ export type Motion = {
   attribution: string;
   upstreamRevision: string;
   status: "candidate" | "adopted" | string;
+  runtimeStatus: "runnable" | "reference_only" | "incompatible" | string;
+  runtimeMode: "native" | "native_pending" | "recipe" | string;
+  runtimeEntry?: string;
+  runtimeExport?: string;
+  runtimeNote: string;
+  runtimeAuditedAt?: string | null;
+  smokeRenderedAt?: string | null;
   adoptedAt?: string | null;
   localDir?: string | null;
   prompt?: string;
@@ -79,6 +86,7 @@ export type MotionFacets = {
   sources: { key: string; count: number }[];
   categories: CategoryFacet[];
   vibes: { key: string; count: number }[];
+  runtime: Record<string, number>;
 };
 
 export type SyncState = {
@@ -128,6 +136,10 @@ export type Overview = {
     sounds: number;
     soundsLocal: number;
     soundsOnline: number;
+    bgm: number;
+    bgmGenerated: number;
+    studioProjects: number;
+    studioOutputs: number;
   };
   sources: { key: string; label: string; count: number; adopted: number }[];
   collectedByPlatform: { key: string; label: string; count: number }[];
@@ -181,9 +193,29 @@ export type CollectedVideo = {
   coverUrl?: string | null;
   tags: string[];
   notes: string;
+  analysis: ReferenceVideoAnalysis;
+  analyzedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   frames?: ReferenceFrame[];
+};
+
+export type ReferenceVideoAnalysis = {
+  version?: number;
+  source?: string;
+  model?: string;
+  visualStyle?: string;
+  palette?: string[];
+  pacing?: string;
+  shotCount?: number;
+  cutTimestamps?: number[];
+  averageShotDuration?: number | null;
+  typography?: string;
+  transitions?: string;
+  styleTags?: string[];
+  safeTransferNotes?: string[];
+  warnings?: string[];
+  analyzedAt?: string;
 };
 
 export type WorkMotionLink = { id: string; title: string; version: string };
@@ -346,4 +378,691 @@ export type SoundFacets = {
   online: number;
   categories: StyleFacet[];
   origins: StyleFacet[];
+};
+
+export type StudioRecipe = {
+  key: "launch" | "explainer" | "data" | string;
+  title: string;
+  description: string;
+  samplePrompt: string;
+  durationSeconds: number;
+  aspectRatio: string;
+  tone: string;
+  palette: Record<string, string>;
+};
+
+export type StudioBrief = {
+  title: string;
+  prompt: string;
+  keyMessage: string;
+  cta: string;
+  recipeKey: string;
+  aspectRatio: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationSeconds: number;
+  styleId: string;
+  fontId: string;
+  motionIds: string[];
+  referenceMotionIds: string[];
+  soundId: string;
+  soundEnabled: boolean;
+  bgmId: string;
+  bgmEnabled: boolean;
+  bgmVolume: number;
+  referenceVideoIds: number[];
+  referenceStyleSummary: string;
+};
+
+export type StudioPalette = {
+  bg: string;
+  bg2: string;
+  ink: string;
+  muted: string;
+  accent: string;
+  accent2: string;
+  panel: string;
+};
+
+export type StudioPlanAsset = {
+  id: string;
+  status?: string;
+  runtimeStatus?: string;
+  runtimeMode?: "native" | "native_pending" | "recipe" | string;
+  runtimeEntry?: string;
+  runtimeExport?: string;
+  runtimeNote?: string;
+  qualityScore?: number | null;
+  qualityDimensions?: Record<string, number>;
+  selectionReason?: string;
+  source?: string;
+  upstreamRevision?: string;
+  title: string;
+  category?: string;
+  categoryLabel?: string;
+  summary?: string;
+  durationSeconds?: number | null;
+  previewUrl?: string | null;
+  posterUrl?: string | null;
+  previewKind?: string | null;
+  license?: string;
+  licenseUrl?: string;
+  attribution?: string;
+};
+
+export type StudioPlanStyle = {
+  id: string;
+  upstreamRevision?: string;
+  title: string;
+  category: string;
+  prompt: string;
+  license: string;
+  licenseUrl: string;
+  attribution: string;
+};
+
+export type StudioPlanFont = {
+  id: string;
+  family: string;
+  title: string;
+  mediaUrl?: string | null;
+  version?: string;
+  dependencies?: Record<string, string>;
+  license: string;
+  licenseUrl: string;
+};
+
+export type StudioPlanSound = {
+  id: string;
+  title: string;
+  category: string;
+  fileUrl: string;
+  durationSeconds?: number | null;
+  license: string;
+  licenseUrl: string;
+  author: string;
+  credit: string;
+  sha256?: string;
+};
+
+export type StudioPlanBgm = {
+  id: string;
+  title: string;
+  artist: string;
+  fileUrl: string;
+  durationSeconds?: number | null;
+  origin: string;
+  tags: string[];
+  sha256: string;
+  volume: number;
+};
+
+export type StudioScene = {
+  id: string;
+  kind: "open" | "statement" | "process" | "data" | "feature" | "outro" | string;
+  startMs: number;
+  durationMs: number;
+  eyebrow: string;
+  headline: string;
+  body: string;
+  motionId?: string | null;
+  motionTitle?: string | null;
+  motionCategory?: string;
+  motionQualityScore?: number | null;
+  motionRuntimeStatus?: string | null;
+  nativeMotionId?: string | null;
+  nativeMotionKey?: string;
+  nativeMotionEntry?: string;
+  nativeMotionExport?: string;
+  referenceMotionId?: string | null;
+  referenceMotionTitle?: string | null;
+  referenceMotionCategory?: string;
+  referenceMotionQualityScore?: number | null;
+};
+
+export type StudioPlan = {
+  script?: unknown;
+  storyboard?: unknown;
+  schema: string;
+  title: string;
+  recipeKey: string;
+  recipeLabel: string;
+  aspectRatio: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationSeconds: number;
+  palette: StudioPalette;
+  style?: StudioPlanStyle | null;
+  font?: StudioPlanFont | null;
+  sound?: StudioPlanSound | null;
+  bgm?: StudioPlanBgm | null;
+  referenceVideos?: StudioPlanReferenceVideo[];
+  referenceStyleSummary?: string;
+  motions: StudioPlanAsset[];
+  referenceMotions?: StudioPlanAsset[];
+  motionQualityThreshold?: number;
+  scenes: StudioScene[];
+  warnings: string[];
+  briefHash: string;
+  planHash: string;
+};
+
+export type StudioPlanReferenceVideo = {
+  id: number;
+  title: string;
+  platform: string;
+  sourceUrl: string;
+  duration?: number | null;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  tags: string[];
+  analysis: ReferenceVideoAnalysis;
+};
+
+export type StudioOutput = {
+  id: number;
+  revision: number;
+  videoUrl: string;
+  coverUrl?: string | null;
+  renderer: "remotion" | "browser" | string;
+  durationSeconds?: number | null;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  filesize?: number | null;
+  sha256?: string;
+  createdAt: string;
+};
+
+export type StudioFinalReview = {
+  id: string;
+  outputId: number;
+  planHash: string;
+  renderHash: string;
+  status: "publishing" | "approved" | "failed" | string;
+  confirmedByUser: boolean;
+  workId?: number | null;
+  candidateIds: string[];
+  promotionStatus: Record<string, unknown>;
+  createdAt: string;
+  approvedAt?: string | null;
+};
+
+export type StudioRenderJob = {
+  id: string;
+  projectId: string;
+  status: "queued" | "running" | "succeeded" | "failed" | string;
+  stage: string;
+  progress: number;
+  message: string;
+  error?: string | null;
+  outputId?: number | null;
+  videoUrl?: string | null;
+  coverUrl?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string | null;
+};
+
+export type StudioProject = {
+  id: string;
+  title: string;
+  prompt: string;
+  recipeKey: string;
+  recipeLabel: string;
+  aspectRatio: string;
+  durationSeconds: number;
+  status: "planned" | "rendered" | string;
+  styleId?: string | null;
+  fontId?: string | null;
+  soundId?: string | null;
+  bgmId?: string | null;
+  revision: number;
+  brief: StudioBrief;
+  plan: StudioPlan;
+  videoUrl?: string | null;
+  coverUrl?: string | null;
+  outputDuration?: number | null;
+  createdAt: string;
+  updatedAt: string;
+  revisions?: { revision: number; reason: string; created_at: string }[];
+  outputs?: StudioOutput[];
+  renderJob?: StudioRenderJob | null;
+  finalReview?: StudioFinalReview | null;
+};
+
+export type StudioOption = {
+  id: string;
+  title: string;
+  category?: string;
+  family?: string;
+  mediaUrl?: string | null;
+  fileUrl?: string;
+  durationSeconds?: number | null;
+  artist?: string;
+  libraryStatus?: string;
+  tags?: string[];
+  palette?: Record<string, string>;
+  tokens?: Record<string, unknown>;
+};
+
+export type StudioCatalog = {
+  recipes: StudioRecipe[];
+  options: {
+    styles: StudioOption[];
+    fonts: StudioOption[];
+    motions: StudioPlanAsset[];
+    sounds: StudioOption[];
+    bgms: StudioOption[];
+  };
+  counts: {
+    styles: number;
+    fonts: number;
+    motions: number;
+    sounds: number;
+    bgms: number;
+  };
+  projects: StudioProject[];
+};
+
+export type StudioProviderCapabilities = {
+  streaming: boolean;
+  vision: boolean;
+  nativeTools: boolean;
+  structuredOutput: boolean;
+  resumableSession: boolean;
+  imageInputs: boolean;
+  longContext: boolean;
+  localFiles: boolean;
+  cancellable: boolean;
+};
+
+export type StudioProviderModel = {
+  id: string;
+  label: string;
+  isDefault: boolean;
+  capabilities: Record<string, boolean>;
+  description: string;
+  contextWindow?: number | null;
+};
+
+export type StudioProvider = {
+  id: string;
+  label: string;
+  type: "cli" | "api" | "mock" | string;
+  available: boolean;
+  authenticated: boolean;
+  status: string;
+  detail: string;
+  models: StudioProviderModel[];
+  capabilities: StudioProviderCapabilities;
+};
+
+export type StudioProviderCatalog = {
+  providers: StudioProvider[];
+  defaults: AgentPreferences;
+};
+
+export type AgentPreferences = {
+  providerId: string;
+  modelId: string;
+  aspectRatio: string;
+  resolution: string;
+  fps: number;
+  durationSeconds: number;
+};
+
+export type PlatformSettings = {
+  musicGeneration: MusicGenerationSettings;
+  workspace: WorkspaceSettings;
+  downloader: {
+    configured: boolean;
+    path: string;
+  };
+  system: {
+    root: string;
+    dataDir: string;
+    database: string;
+    ffmpeg: boolean;
+    python: string;
+  };
+};
+
+export type MusicGenerationSettings = {
+  endpoint: string;
+  model: string;
+  hasApiKey: boolean;
+  timeoutSeconds: number;
+  configured: boolean;
+};
+
+export type BackgroundMusic = {
+  id: string;
+  title: string;
+  artist: string;
+  origin: "upload" | "url" | "generated" | string;
+  fileUrl: string;
+  sourceUrl: string;
+  mimeType: string;
+  durationSeconds?: number | null;
+  filesize: number;
+  sha256: string;
+  localPath: string;
+  libraryStatus: "active" | "pending" | string;
+  tags: string[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreativeQuestion = {
+  question: string;
+  recommendedAnswer: string;
+};
+
+export type CreativeProjectDraft = StudioBrief & {
+  recipeKey: "launch" | "explainer" | "data";
+};
+
+export type CreativeScriptSection = {
+  title: string;
+  narration: string;
+  onScreenText: string;
+};
+
+export type CreativeStoryboardScene = {
+  sceneKind: StudioScene["kind"];
+  headline: string;
+  body: string;
+  durationSeconds: number;
+  motionId: string;
+};
+
+export type CreativeTurnPayload = {
+  assistantMessage: string;
+  readyToPlan: boolean;
+  questions: CreativeQuestion[];
+  project: CreativeProjectDraft;
+  script: { sections: CreativeScriptSection[] };
+  storyboard: { scenes: CreativeStoryboardScene[] };
+  assumptions: string[];
+  warnings: string[];
+};
+
+export type StudioTurn = {
+  id: string;
+  conversationId: string;
+  seq: number;
+  userText: string;
+  status: "queued" | "running" | "succeeded" | "failed" | string;
+  providerId: string;
+  modelId: string;
+  providerSessionId?: string | null;
+  assistantText: string;
+  error?: string | null;
+  usage: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string | null;
+};
+
+export type StudioTurnEvent = {
+  id: number;
+  turnId: string;
+  seq: number;
+  type: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+};
+
+export type StudioArtifact = {
+  id: number;
+  conversationId: string;
+  turnId?: string | null;
+  kind: "creative-turn" | "brief" | "script" | "storyboard" | string;
+  revision: number;
+  hash: string;
+  payload: Record<string, unknown>;
+  status: string;
+  createdAt: string;
+};
+
+export type StudioConversationSummary = {
+  id: string;
+  projectId?: string | null;
+  title: string;
+  providerId: string;
+  modelId: string;
+  providerSessionId?: string | null;
+  status: string;
+  turnCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type StudioConversation = StudioConversationSummary & {
+  turns: StudioTurn[];
+  events: StudioTurnEvent[];
+  artifacts: StudioArtifact[];
+  providerSessions: Record<string, { sessionId: string; updatedAt: string }>;
+  project: StudioProject | null;
+};
+
+export type WorkspaceTurn = {
+  id: string;
+  projectId: string;
+  seq: number;
+  userText: string;
+  status: string;
+  permission: string;
+  modelId: string;
+  baseRevision?: string | null;
+  resultRevision?: string | null;
+  assistantText: string;
+  error?: string | null;
+  threadId?: string | null;
+  turnId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string | null;
+};
+
+export type WorkspaceEvent = {
+  id: number;
+  turnId: string;
+  seq: number;
+  type: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+};
+
+export type WorkspaceRevision = {
+  id: string;
+  projectId: string;
+  parentId?: string | null;
+  reason: string;
+  turnId?: string | null;
+  contentHash: string;
+  fileCount: number;
+  totalBytes: number;
+  incomplete: boolean;
+  createdAt: string;
+};
+
+export type WorkspaceRender = {
+  id: string;
+  projectId: string;
+  revisionId: string;
+  kind: string;
+  status: string;
+  stage: string;
+  progress: number;
+  message: string;
+  error?: string | null;
+  videoUrl?: string | null;
+  coverUrl?: string | null;
+  durationSeconds?: number | null;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  filesize?: number | null;
+  sha256: string;
+  createdAt: string;
+  finishedAt?: string | null;
+};
+
+export type WorkspaceArtifact = {
+  id: number;
+  turnId?: string | null;
+  revisionId?: string | null;
+  kind: string;
+  path: string;
+  url: string;
+  meta: Record<string, unknown>;
+  createdAt: string;
+};
+
+export type WorkspaceVariable = {
+  id: string;
+  type: string;
+  label?: string;
+  description?: string;
+  default?: unknown;
+  options?: Array<string | { value: string; label?: string }>;
+  values?: Array<string | { value: string; label?: string }>;
+  enum?: string[];
+  min?: number;
+  max?: number;
+  step?: number;
+};
+
+export type WorkspaceApproval = {
+  id: string;
+  turnId: string;
+  method: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+};
+
+export type ChatFile = {id: string; name: string; url: string; image: boolean};
+export type ChatPoint = {time:number; x:number; y:number; text:string; revision:string};
+export type ChatModel = {id:string; label:string; efforts?:string[]; defaultEffort?:string; modalities?:string[]; default?:boolean};
+export type ChatCatalog = {models?:ChatModel[]; modes?:string[]; servers?:string[]; skills:string[];files:string[]};
+export type ChatContext = {revision?:string; points:ChatPoint[]; skills:string[]; files:string[]; attachments:ChatFile[]; mode:string; effort:string};
+export type ChatQueueItem = {id:string; message:string; permission:string; modelId:string; attachments:ChatContext};
+
+export type ConversationItem = {
+  id:string; title:string; updatedAt:string; archived:boolean; running:boolean; pending:boolean;
+  rendering:boolean; lastMessage?:string; lastStatus?:string; queuedCount:number;
+};
+export type VideoSpec = {
+  width: number;
+  height: number;
+  fps: number;
+  durationMode: "fixed" | "auto";
+  durationSeconds: number | null;
+};
+export type WorkspaceProject = {
+  videoSpec: VideoSpec;
+  durationSeconds: number | null;
+  fps: number;
+  specError: string;
+  durationPending: boolean;
+  queue: ChatQueueItem[];
+  parent?: {title:string;projectId:string;revision:string;history?:Array<{user:string;assistant:string}>};
+  id: string;
+  title: string;
+  prompt: string;
+  referenceMode: string;
+  status: string;
+  permission: string;
+  modelId: string;
+  threadId: string;
+  currentRevision: string;
+  createdAt: string;
+  updatedAt: string;
+  workspacePath: string;
+  projectPath: string;
+  previewUrl: string;
+  thumbnail?: string | null;
+  checking: boolean;
+  livePreviewUrl: string;
+  width: number;
+  height: number;
+  running: boolean;
+  workId?: number | null;
+  revisions: WorkspaceRevision[];
+  turns: WorkspaceTurn[];
+  events: WorkspaceEvent[];
+  renders: WorkspaceRender[];
+  artifacts: WorkspaceArtifact[];
+  pendingApprovals: WorkspaceApproval[];
+  submissions: Array<{
+    id: string;
+    revisionId: string;
+    title: string;
+    path: string;
+    status: string;
+    error?: string | null;
+    motionId?: string | null;
+    createdAt: string;
+  }>;
+  pendingSubmissions: Array<{
+    id: string;
+    title: string;
+    derivedFrom: string;
+    path: string;
+  }>;
+  pendingBgm: Array<{ id: string; title: string }>;
+  resolvedCredits?: Record<string, unknown>;
+  creditsError?: string;
+  credits: Record<string, unknown>;
+  variables: { declarations: WorkspaceVariable[]; overrides: Record<string, unknown> };
+  reference?: {
+    meta: Record<string, unknown>;
+    analysis: Record<string, unknown>;
+    frames: string[];
+  } | null;
+  review?: {
+    id: string;
+    renderId: string;
+    revisionId: string;
+    renderHash: string;
+    status: string;
+    confirmedByUser: boolean;
+    workId?: number | null;
+    credits: Record<string, unknown>;
+    promotionStatus: Record<string, unknown>;
+    createdAt: string;
+    approvedAt?: string | null;
+  } | null;
+};
+
+export type CodexConnection = {
+  id:string; name:string; command:string; home:string; executable:string; resolvedHome:string;
+};
+export type WorkspaceSettings = {
+  projectsRoot: string;
+  sidecar: {
+    available: boolean;
+    url: string;
+    port: number;
+    cliInstalled: boolean;
+    health?: Record<string, unknown>;
+  };
+  skill: {
+    source: string;
+    sourceExists: boolean;
+    targets: Array<{ path: string; installed: boolean; current: boolean }>;
+  };
+  agent: {
+    executable: string;
+    active:string;connections:CodexConnection[];
+    localModel?:string; localEffort?:string;
+    models: ChatModel[];
+    sessions: Array<{projectId: string; connectionName:string; busy: boolean; idleSeconds: number; pid: number}>;
+  };
 };

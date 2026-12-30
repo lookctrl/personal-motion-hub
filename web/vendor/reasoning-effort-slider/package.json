@@ -1,0 +1,29 @@
+{
+  "name": "reasoning-effort-slider",
+  "version": "1.0.0",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "test": "npm run typecheck && npm run build && node --test tests/*.test.mjs",
+    "start": "npm run build"
+  },
+  "type": "module",
+  "dependencies": {
+    "@radix-ui/react-slider": "1.4.7",
+    "gsap": "3.12.7",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "jsdom": "26.1.0",
+    "preact": "10.29.8",
+    "solid-js": "1.9.21",
+    "svelte": "5.63.0",
+    "typescript": "5.9.3",
+    "vue": "3.5.48"
+  },
+  "private": true
+}

@@ -4,18 +4,22 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 5173",
+    "dev": "pnpm build:theme-band && vite build --watch",
     "build": "pnpm build:theme-band && tsc -b && vite build",
     "build:theme-band": "esbuild vendor/liquid-glass-theme-band/lib/liquid-glass/theme-turn.ts --bundle --format=esm --target=es2020 --minify --outfile=public/vendor/liquid-glass-theme-band/theme-turn.mjs",
     "typecheck": "tsc -b",
-    "preview": "vite preview --host 127.0.0.1 --port 4173"
+    "preview": "pnpm build && ../scripts/preview.sh"
   },
   "dependencies": {
+    "@radix-ui/react-slider": "1.4.7",
     "animejs": "^4.5.0",
+    "gsap": "3.12.7",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^7.1.0"
+    "react-markdown": "^10.1.0",
+    "react-router-dom": "^7.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

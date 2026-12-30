@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
-from ..config import COLLECTED_FRAME_DIR
+from ..config import (
+    COLLECTED_COVER_DIR,
+    COLLECTED_FRAME_DIR,
+    COLLECTED_ORIGINAL_DIR,
+    COLLECTED_PROXY_DIR,
+)
 from ..db import db, json_dumps, json_loads, now_iso
 from .activity import log_activity
 from .media import extract_reference_frames
@@ -33,6 +39,8 @@ def _decorate(row: dict[str, Any], *, include_frames: bool = False) -> dict[str,
         "coverUrl": f"/media/collected/covers/{Path(row['cover_path']).name}" if row["cover_path"] else None,
         "tags": json_loads(row["tags_json"], []),
         "notes": row["notes"] or "",
+        "analysis": json_loads(row.get("analysis_json"), {}),
+        "analyzedAt": row.get("analyzed_at"),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -122,6 +130,19 @@ def delete_collected(video_id: int) -> bool:
         if not row:
             return False
         conn.execute("DELETE FROM collected_videos WHERE id=?", (video_id,))
+    roots = {
+        COLLECTED_ORIGINAL_DIR.resolve(),
+        COLLECTED_PROXY_DIR.resolve(),
+        COLLECTED_COVER_DIR.resolve(),
+    }
+    for key in ("local_path", "proxy_path", "cover_path"):
+        value = row[key]
+        if not value:
+            continue
+        path = Path(value).resolve()
+        if any(root == path or root in path.parents for root in roots):
+            path.unlink(missing_ok=True)
+    shutil.rmtree(COLLECTED_FRAME_DIR / str(video_id), ignore_errors=True)
     log_activity("collected", "delete", target_id=str(video_id), message=f"移除收集视频：{row['title']}")
     return True
 

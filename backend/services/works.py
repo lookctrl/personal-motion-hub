@@ -179,6 +179,19 @@ def get_work(work_id: int) -> dict[str, Any] | None:
     return _decorate_work(dict(row)) if row else None
 
 
+def find_work_by_sha256(sha256: str) -> dict[str, Any] | None:
+    """Return the newest work whose source file matches the digest."""
+    digest = (sha256 or "").strip()
+    if not digest:
+        return None
+    with db() as conn:
+        row = conn.execute(
+            "SELECT id FROM works WHERE sha256=? ORDER BY id DESC LIMIT 1",
+            (digest,),
+        ).fetchone()
+    return get_work(int(row["id"])) if row else None
+
+
 def list_works(query: str = "", *, limit: int = 100, offset: int = 0) -> dict[str, Any]:
     with db() as conn:
         rows = [dict(r) for r in conn.execute("SELECT * FROM works ORDER BY created_at DESC, id DESC").fetchall()]

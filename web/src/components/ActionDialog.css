@@ -1,0 +1,109 @@
+body:has(.action-dialog[open]) {
+  overflow: hidden;
+}
+
+dialog.action-dialog {
+  width: min(410px, calc(100vw - 32px));
+  max-height: calc(100dvh - 36px);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-overlay);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.action-dialog::backdrop {
+  background: rgba(13, 17, 26, 0.38);
+  backdrop-filter: blur(5px);
+}
+
+.action-dialog form {
+  padding: 25px 25px 21px;
+}
+
+.action-dialog h2 {
+  font-size: 18px;
+  font-weight: 660;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+}
+
+.action-dialog p {
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  margin-top: 10px;
+}
+
+.action-dialog input {
+  width: 100%;
+  margin-top: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.action-dialog input:focus,
+.action-dialog button:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 2px;
+}
+
+.action-dialog footer {
+  margin-top: 24px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.action-dialog .btn {
+  min-width: 76px;
+  padding-inline: 16px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.action-dialog .action-danger {
+  background: #c6373d;
+  color: white;
+}
+
+.action-dialog .action-danger:hover {
+  background: #ad2b30;
+}
+
+@keyframes action-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.955);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes action-shade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .action-dialog[open] {
+    animation: action-panel-in 0.28s cubic-bezier(0.18, 0.85, 0.25, 1.12) both;
+  }
+  .action-dialog[open]::backdrop {
+    animation: action-shade-in 0.2s ease-out both;
+  }
+}

@@ -7,6 +7,7 @@ import {
   CirclePlus,
   Copy,
   FolderCheck,
+  FlaskConical,
   Layers3,
   LoaderCircle,
   MinusCircle,
@@ -53,6 +54,13 @@ const VIBE_LABELS: Record<string, string> = {
   "motion-graphics": "动态图形",
 };
 
+const RUNTIME_LABELS: Record<string, string> = {
+  runnable: "可渲染",
+  reference_only: "仅参考",
+  incompatible: "不兼容",
+  unverified: "待审计",
+};
+
 function SourceBadge({ source }: { source: string }) {
   return <span className={`source-badge source-${source}`}>{sourceLabel(source)}</span>;
 }
@@ -69,6 +77,9 @@ function MotionCard({
   onToggleAdopt: (motion: Motion, trigger: HTMLButtonElement) => void;
 }) {
   const adopted = motion.status === "adopted";
+  const canAdopt =
+    adopted ||
+    (motion.runtimeStatus === "runnable" && Boolean(motion.smokeRenderedAt));
   return (
     <article
       className={`motion-card ${adopted ? "is-adopted" : ""}`}
@@ -87,6 +98,9 @@ function MotionCard({
         <div className="thumb-top">
           <SourceBadge source={motion.source} />
           {adopted ? <span className="adopted-chip"><Check size={12} /> 已收录</span> : null}
+          <span className={`runtime-chip status-${motion.runtimeStatus}`}>
+            {RUNTIME_LABELS[motion.runtimeStatus] || motion.runtimeStatus}
+          </span>
         </div>
         {motion.durationSeconds ? <span className="duration-chip">{formatDuration(motion.durationSeconds)}</span> : null}
         {motion.previewKind === "video" ? <span className="play-hint">悬停播放</span> : null}
@@ -104,8 +118,14 @@ function MotionCard({
           <button
             type="button"
             className={`quick-adopt ${adopted ? "adopted" : ""}`}
-            disabled={busy}
-            title={adopted ? "从正式库移除" : "收录到正式库"}
+            disabled={busy || !canAdopt}
+            title={
+              adopted
+                ? "从正式库移除"
+                : canAdopt
+                  ? "收录到正式库"
+                  : "候选素材需先通过冒烟渲染"
+            }
             onClick={(event) => {
               event.stopPropagation();
               onToggleAdopt(motion, event.currentTarget);
@@ -148,6 +168,7 @@ export function MotionsPage() {
   const [detail, setDetail] = useState<Motion | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [busyId, setBusyId] = useState("");
+  const [smokeBusy, setSmokeBusy] = useState(false);
   const [sync, setSync] = useState<SyncState | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -255,11 +276,11 @@ export function MotionsPage() {
     panel.style.transform = "translateY(-12px) scale(0.98)";
     sections.forEach((section) => {
       section.style.opacity = "0";
-      section.style.transform = "translateY(6px)";
+      section.style.transform = "scale(0.98)";
     });
     chips.forEach((chip) => {
       chip.style.opacity = "0";
-      chip.style.transform = "translateY(8px) scale(0.96)";
+      chip.style.transform = "scale(0.96)";
     });
 
     const timeline = createTimeline();
@@ -276,7 +297,7 @@ export function MotionsPage() {
     if (sections.length) {
       timeline.add(
         sections,
-        { opacity: [0, 1], y: [6, 0], delay: stagger(36), duration: 220, ease: "outCubic" },
+        { opacity: [0, 1], scale: [0.98, 1], delay: stagger(36), duration: 220, ease: "outCubic" },
         45,
       );
     }
@@ -286,7 +307,6 @@ export function MotionsPage() {
         chips,
         {
           opacity: [0, 1],
-          y: [8, 0],
           scale: [0.96, 1],
           delay: stagger(step),
           duration: 220,
@@ -406,6 +426,47 @@ export function MotionsPage() {
       toast(err instanceof Error ? err.message : "操作失败", "error");
     } finally {
       setBusyId("");
+    }
+  };
+
+  const auditRuntime = async (motion: Motion) => {
+    if (busyId) return;
+    setBusyId(motion.id);
+    try {
+      const updated = await api.motions.auditRuntime(motion.id);
+      setItems((current) =>
+        current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+      );
+      setDetail((current) => (current?.id === updated.id ? updated : current));
+      toast(
+        `运行审计：${RUNTIME_LABELS[updated.runtimeStatus] || updated.runtimeStatus}`,
+        "success",
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "运行审计失败", "error");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const smokeRender = async (motion: Motion) => {
+    if (smokeBusy) return;
+    setSmokeBusy(true);
+    try {
+      const response = await api.motions.smokeRender(motion.id);
+      const updated = response.motion;
+      setItems((current) =>
+        current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+      );
+      setDetail(updated);
+      toast(
+        `冒烟渲染通过：${response.smoke.width}×${response.smoke.height} · ${response.smoke.fps} fps`,
+        "success",
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "冒烟渲染失败", "error");
+    } finally {
+      setSmokeBusy(false);
     }
   };
 
@@ -759,14 +820,30 @@ export function MotionsPage() {
                 className={`btn ${detail.status === "adopted" ? "secondary danger-text" : "primary"}`}
                 type="button"
                 onClick={(event) => void toggleAdopt(detail, event.currentTarget)}
-                disabled={busyId === detail.id}
+                disabled={
+                  busyId === detail.id ||
+                  (detail.status !== "adopted" &&
+                    (detail.runtimeStatus !== "runnable" || !detail.smokeRenderedAt))
+                }
+                title={
+                  detail.status !== "adopted" &&
+                  (detail.runtimeStatus !== "runnable" || !detail.smokeRenderedAt)
+                    ? "候选素材需先通过冒烟渲染"
+                    : undefined
+                }
               >
                 {busyId === detail.id
                   ? <LoaderCircle className="spin" size={15} />
                   : detail.status === "adopted"
                     ? <MinusCircle size={15} />
                     : <CirclePlus size={16} />}
-                <span>{detail.status === "adopted" ? "从正式库移除" : "收录到本地正式库"}</span>
+                <span>
+                  {detail.status === "adopted"
+                    ? "从正式库移除"
+                    : detail.runtimeStatus === "runnable" && detail.smokeRenderedAt
+                      ? "收录到本地正式库"
+                      : "先完成冒烟渲染"}
+                </span>
               </button>
               {detail.prompt ? (
                 <button className="btn secondary" type="button" onClick={() => void copyPrompt(detail.prompt || "")}>
@@ -774,6 +851,32 @@ export function MotionsPage() {
                 </button>
               ) : null}
               {detail.docsUrl ? <a className="btn secondary" href={detail.docsUrl} target="_blank" rel="noreferrer">查看上游文档 <ArrowUpRight size={14} /></a> : null}
+              {detail.status === "adopted" ? (
+                <button
+                  className="btn secondary"
+                  type="button"
+                  onClick={() => void auditRuntime(detail)}
+                  disabled={busyId === detail.id}
+                >
+                  {busyId === detail.id
+                    ? <LoaderCircle className="spin" size={14} />
+                    : <RefreshCw size={14} />}
+                  重新审计
+                </button>
+              ) : null}
+              {detail.status === "candidate" ? (
+                <button
+                  className="btn secondary"
+                  type="button"
+                  onClick={() => void smokeRender(detail)}
+                  disabled={smokeBusy}
+                >
+                  {smokeBusy
+                    ? <LoaderCircle className="spin" size={14} />
+                    : <FlaskConical size={14} />}
+                  冒烟渲染
+                </button>
+              ) : null}
             </div>
 
             <div className="detail-facts" data-detail-item>
@@ -787,6 +890,26 @@ export function MotionsPage() {
               <div><span>许可</span><strong>{detail.license || "—"}</strong></div>
               <div><span>上游版本</span><strong title={detail.upstreamRevision}>{detail.upstreamRevision ? detail.upstreamRevision.slice(0, 8) : "—"}</strong></div>
               <div><span>分类</span><strong>{detail.categoryLabel || detail.category || "—"}</strong></div>
+              <div>
+                <span>运行状态</span>
+                <strong title={detail.runtimeNote}>
+                  {RUNTIME_LABELS[detail.runtimeStatus] || detail.runtimeStatus}
+                </strong>
+              </div>
+              <div>
+                <span>冒烟渲染</span>
+                <strong>{detail.smokeRenderedAt ? "已通过" : "未执行"}</strong>
+              </div>
+              <div>
+                <span>运行方式</span>
+                <strong>
+                  {detail.runtimeMode === "native"
+                    ? "原生 Remotion 组件"
+                    : detail.runtimeMode === "native_pending"
+                      ? "原生入口待冒烟"
+                      : "SceneGraph Recipe"}
+                </strong>
+              </div>
             </div>
 
             {detail.useFor ? <DetailBlock title="适用"><p>{detail.useFor}</p></DetailBlock> : null}

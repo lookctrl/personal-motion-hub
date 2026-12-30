@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
@@ -36,8 +37,15 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+_transaction: ContextVar[sqlite3.Connection | None] = ContextVar("pmh_transaction", default=None)
+
+
 @contextmanager
 def db() -> Iterator[sqlite3.Connection]:
+    active = _transaction.get()
+    if active is not None:
+        yield active
+        return
     conn = connect()
     try:
         yield conn
@@ -47,6 +55,17 @@ def db() -> Iterator[sqlite3.Connection]:
         raise
     finally:
         conn.close()
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """Share one commit/rollback across synchronous service calls within this context."""
+    with db() as conn:
+        token = _transaction.set(conn)
+        try:
+            yield conn
+        finally:
+            _transaction.reset(token)
 
 
 SCHEMA = """
@@ -93,6 +112,13 @@ CREATE TABLE IF NOT EXISTS motions (
     files_json TEXT DEFAULT '[]',
     width INTEGER,
     height INTEGER,
+    runtime_status TEXT NOT NULL DEFAULT 'unverified',
+    runtime_mode TEXT NOT NULL DEFAULT 'recipe',
+    runtime_entry TEXT DEFAULT '',
+    runtime_export TEXT DEFAULT '',
+    runtime_note TEXT NOT NULL DEFAULT '',
+    runtime_audited_at TEXT,
+    smoke_rendered_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -144,6 +170,8 @@ CREATE TABLE IF NOT EXISTS collected_videos (
     tags_json TEXT DEFAULT '[]',
     notes TEXT DEFAULT '',
     raw_meta_json TEXT DEFAULT '{}',
+    analysis_json TEXT DEFAULT '{}',
+    analyzed_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -308,6 +336,341 @@ CREATE TABLE IF NOT EXISTS sounds (
 );
 CREATE INDEX IF NOT EXISTS idx_sounds_local ON sounds(local);
 CREATE INDEX IF NOT EXISTS idx_sounds_category ON sounds(category);
+
+CREATE TABLE IF NOT EXISTS background_music (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL DEFAULT 'upload',
+    local_path TEXT NOT NULL,
+    source_url TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT '',
+    duration_seconds REAL,
+    filesize INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    library_status TEXT NOT NULL DEFAULT 'active',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_background_music_updated ON background_music(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_background_music_origin ON background_music(origin);
+
+CREATE TABLE IF NOT EXISTS studio_projects (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL DEFAULT '',
+    recipe_key TEXT NOT NULL,
+    aspect_ratio TEXT NOT NULL,
+    duration_seconds REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'planned',
+    style_id TEXT,
+    font_id TEXT,
+    sound_id TEXT,
+    bgm_id TEXT,
+    brief_json TEXT NOT NULL DEFAULT '{}',
+    plan_json TEXT NOT NULL DEFAULT '{}',
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_projects_updated ON studio_projects(updated_at);
+
+CREATE TABLE IF NOT EXISTS studio_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES studio_projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT 'plan',
+    brief_json TEXT NOT NULL DEFAULT '{}',
+    plan_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS studio_outputs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES studio_projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    file_path TEXT NOT NULL,
+    cover_path TEXT,
+    mime_type TEXT NOT NULL DEFAULT 'video/mp4',
+    renderer TEXT NOT NULL DEFAULT 'browser',
+    duration_seconds REAL,
+    width INTEGER,
+    height INTEGER,
+    fps REAL,
+    filesize INTEGER,
+    sha256 TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_outputs_project ON studio_outputs(project_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS studio_render_jobs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES studio_projects(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'queued',
+    stage TEXT NOT NULL DEFAULT 'queued',
+    progress REAL NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    output_id INTEGER REFERENCES studio_outputs(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_studio_render_project ON studio_render_jobs(project_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS studio_final_reviews (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES studio_projects(id) ON DELETE CASCADE,
+    output_id INTEGER NOT NULL REFERENCES studio_outputs(id) ON DELETE CASCADE,
+    plan_hash TEXT NOT NULL,
+    render_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    confirmed_by_user INTEGER NOT NULL DEFAULT 0,
+    work_id INTEGER REFERENCES works(id) ON DELETE SET NULL,
+    candidate_ids_json TEXT NOT NULL DEFAULT '[]',
+    promotion_status_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    approved_at TEXT,
+    UNIQUE(project_id, output_id)
+);
+CREATE INDEX IF NOT EXISTS idx_studio_final_reviews_project
+ON studio_final_reviews(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS studio_conversations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT REFERENCES studio_projects(id) ON DELETE SET NULL,
+    title TEXT NOT NULL DEFAULT '新创作',
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    provider_session_id TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    turn_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_conversations_updated ON studio_conversations(updated_at);
+
+CREATE TABLE IF NOT EXISTS studio_provider_sessions (
+    conversation_id TEXT NOT NULL REFERENCES studio_conversations(id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, provider_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_turns (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES studio_conversations(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    user_text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    provider_session_id TEXT,
+    assistant_text TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    usage_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT,
+    UNIQUE(conversation_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_studio_turns_conversation ON studio_turns(conversation_id, seq DESC);
+
+CREATE TABLE IF NOT EXISTS studio_turn_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id TEXT NOT NULL REFERENCES studio_turns(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(turn_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS studio_artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL REFERENCES studio_conversations(id) ON DELETE CASCADE,
+    turn_id TEXT REFERENCES studio_turns(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    hash TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at TEXT NOT NULL,
+    UNIQUE(conversation_id, kind, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_studio_artifacts_conversation ON studio_artifacts(conversation_id, kind, revision DESC);
+
+-- Workspace-based HyperFrames projects (the new motion workbench).
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    user_text TEXT NOT NULL DEFAULT '',
+    reference_mode TEXT NOT NULL DEFAULT 'none',
+    status TEXT NOT NULL DEFAULT 'active',
+    current_revision TEXT NOT NULL DEFAULT '',
+    thread_id TEXT NOT NULL DEFAULT '',
+    permission TEXT NOT NULL DEFAULT 'auto',
+    model_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspaces_updated ON workspaces(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_revisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    parent_id TEXT,
+    reason TEXT NOT NULL DEFAULT 'turn',
+    turn_id TEXT,
+    manifest_path TEXT NOT NULL,
+    content_hash TEXT NOT NULL DEFAULT '',
+    file_count INTEGER NOT NULL DEFAULT 0,
+    total_bytes INTEGER NOT NULL DEFAULT 0,
+    incomplete INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_revisions_project ON workspace_revisions(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_turns (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    user_text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    permission TEXT NOT NULL DEFAULT 'auto',
+    model_id TEXT NOT NULL DEFAULT '',
+    base_revision TEXT,
+    result_revision TEXT,
+    assistant_text TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    thread_id TEXT,
+    turn_id TEXT,
+    events_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT,
+    UNIQUE(project_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_turns_project ON workspace_turns(project_id, seq DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_queue (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_queue_project ON workspace_queue(project_id);
+
+CREATE TABLE IF NOT EXISTS workspace_turn_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id TEXT NOT NULL REFERENCES workspace_turns(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(turn_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS workspace_approvals (
+    id TEXT PRIMARY KEY,
+    turn_id TEXT NOT NULL REFERENCES workspace_turns(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    method TEXT NOT NULL,
+    request_id TEXT,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    decision TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS workspace_renders (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    revision_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'final',
+    sidecar_job_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    stage TEXT NOT NULL DEFAULT 'queued',
+    progress REAL NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    output_path TEXT,
+    cover_path TEXT,
+    duration_seconds REAL,
+    width INTEGER,
+    height INTEGER,
+    fps REAL,
+    filesize INTEGER,
+    sha256 TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_renders_project ON workspace_renders(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_submissions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    revision_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    error TEXT,
+    motion_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_reviews (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    render_id TEXT NOT NULL,
+    revision_id TEXT NOT NULL,
+    render_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'publishing',
+    confirmed_by_user INTEGER NOT NULL DEFAULT 0,
+    work_id INTEGER REFERENCES works(id) ON DELETE SET NULL,
+    credits_json TEXT NOT NULL DEFAULT '{}',
+    promotion_status_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    approved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_reviews_project ON workspace_reviews(project_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_works (
+    project_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS work_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    project_id TEXT,
+    revision_id TEXT,
+    output_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL DEFAULT '',
+    title TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_work_versions_work ON work_versions(work_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    turn_id TEXT,
+    revision_id TEXT,
+    kind TEXT NOT NULL,
+    path TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_artifacts_project ON workspace_artifacts(project_id, id DESC);
 """
 
 MOTION_EXTRA_COLUMNS: dict[str, str] = {
@@ -317,6 +680,13 @@ MOTION_EXTRA_COLUMNS: dict[str, str] = {
     "files_json": "TEXT DEFAULT '[]'",
     "width": "INTEGER",
     "height": "INTEGER",
+    "runtime_status": "TEXT NOT NULL DEFAULT 'unverified'",
+    "runtime_mode": "TEXT NOT NULL DEFAULT 'recipe'",
+    "runtime_entry": "TEXT DEFAULT ''",
+    "runtime_export": "TEXT DEFAULT ''",
+    "runtime_note": "TEXT NOT NULL DEFAULT ''",
+    "runtime_audited_at": "TEXT",
+    "smoke_rendered_at": "TEXT",
 }
 
 
@@ -326,6 +696,42 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for column, ddl in MOTION_EXTRA_COLUMNS.items():
         if column not in existing:
             conn.execute(f"ALTER TABLE motions ADD COLUMN {column} {ddl}")
+    output_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(studio_outputs)").fetchall()
+    }
+    if output_columns and "renderer" not in output_columns:
+        conn.execute(
+            "ALTER TABLE studio_outputs ADD COLUMN renderer TEXT NOT NULL DEFAULT 'browser'"
+        )
+    if output_columns and "fps" not in output_columns:
+        conn.execute("ALTER TABLE studio_outputs ADD COLUMN fps REAL")
+    if output_columns:
+        conn.execute(
+            "UPDATE studio_outputs SET renderer='remotion' WHERE file_path LIKE '%-remotion.mp4'"
+        )
+    project_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(studio_projects)").fetchall()
+    }
+    if project_columns and "bgm_id" not in project_columns:
+        conn.execute("ALTER TABLE studio_projects ADD COLUMN bgm_id TEXT")
+    collected_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(collected_videos)").fetchall()
+    }
+    if collected_columns and "analysis_json" not in collected_columns:
+        conn.execute(
+            "ALTER TABLE collected_videos ADD COLUMN analysis_json TEXT DEFAULT '{}'"
+        )
+    if collected_columns and "analyzed_at" not in collected_columns:
+        conn.execute(
+            "ALTER TABLE collected_videos ADD COLUMN analyzed_at TEXT"
+        )
+    bgm_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(background_music)").fetchall()
+    }
+    if bgm_columns and "library_status" not in bgm_columns:
+        conn.execute(
+            "ALTER TABLE background_music ADD COLUMN library_status TEXT NOT NULL DEFAULT 'active'"
+        )
 
 
 def init_db() -> None:

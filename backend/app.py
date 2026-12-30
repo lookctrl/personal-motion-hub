@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import shutil
 import threading
 import time
@@ -9,10 +10,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
+import httpx
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from starlette.routing import Host, Route, Router
 
 from .config import (
     COLLECTED_COVER_DIR,
@@ -21,11 +26,15 @@ from .config import (
     COLLECTED_ORIGINAL_DIR,
     COLLECTED_PROXY_DIR,
     COOKIE_FILE,
+    BGM_DIR,
+    BGM_TMP_DIR,
     DATA_DIR,
     JXD_DIR,
     REMOCN_THUMB_DIR,
     SHOTCRAFT_MEDIA_DIR,
     SHOTCRAFT_POSTER_DIR,
+    STUDIO_DIR,
+    STUDIO_TMP_DIR,
     TMP_DIR,
     WORKS_COVER_DIR,
     WORKS_DIR,
@@ -35,6 +44,23 @@ from .config import (
 )
 from .db import db, get_setting, init_db, json_dumps, json_loads, now_iso, set_setting
 from .services.activity import log_activity
+from .services.agent_studio import (
+    cancel_turn,
+    create_conversation,
+    get_conversation,
+    list_conversations,
+    materialize_turn,
+    start_turn,
+)
+from .services.background_music import (
+    bgm_counts,
+    create_background_music,
+    delete_background_music,
+    get_background_music,
+    import_background_music_url,
+    list_background_music,
+    update_background_music,
+)
 from .services.catalog_sync import SYNC_STATE, run_sync
 from .services.collected import (
     delete_collected,
@@ -66,32 +92,100 @@ from .services.motions import (
     search_motions,
     unadopt_motion,
 )
+from .services.music_generation import generate_background_music
+from .services.motion_selection import audit_motion, refresh_motion_runtime_audit
+from .services.motion_smoke import run_motion_smoke_render
+from .services.platform_settings import platform_settings, update_music_generation
+from .services.reference_analysis import analyze_reference_video
+from .services.studio import (
+    approve_project,
+    cancel_render_job,
+    create_project,
+    delete_project,
+    get_project,
+    get_render_job,
+    list_projects,
+    recover_final_reviews,
+    recover_render_jobs,
+    save_output,
+    start_render_job,
+    studio_catalog,
+    studio_counts,
+    update_project,
+)
 from .services.works import delete_work, get_work, list_works, publish_work, update_work
+from .services import hyperframes_worker
+from .services import workspace as workspace_service
+from .services import workspace_agent, workspace_chat
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.14.0"
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
     ensure_dirs()
+    refresh_motion_runtime_audit()
+    recover_render_jobs()
+    recover_final_reviews()
+    workspace_service.recover_workspace_turns()
+    workspace_service.recover_workspace_renders()
+    workspace_service.recover_workspace_reviews()
+    hyperframes_worker.ensure_sidecar_running()
+    workspace_agent.start_reaper()
     download_manager.recover()
-    yield
+    try:
+        yield
+    finally:
+        workspace_agent.shutdown_all()
+        hyperframes_worker.shutdown_sidecar()
 
 
 app = FastAPI(title="Personal Motion Hub", version=APP_VERSION, lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
-        "http://127.0.0.1:4780",
-        "http://localhost:4780",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+
+async def _preview_host(request: Request) -> Response:
+    """Only expose player resources on localhost. The UI and API live on 127.0.0.1."""
+    path = request.url.path
+    if not path.startswith(("/preview/", "/vendor/")):
+        if path.startswith(("/api/", "/media/")):
+            return Response(status_code=404)
+        target = request.url.replace(hostname="127.0.0.1")
+        return RedirectResponse(str(target), status_code=307)
+    try:
+        transport = await run_in_threadpool(hyperframes_worker.preview_transport)
+    except RuntimeError:
+        return Response("HyperFrames 尚未就绪", status_code=503)
+    client = httpx.AsyncClient(transport=transport, trust_env=False)
+    headers = {"range": request.headers["range"]} if "range" in request.headers else {}
+    url = httpx.URL("http://pmh").copy_with(raw_path=request.scope["raw_path"])
+    try:
+        upstream = await client.send(client.build_request("GET", url, headers=headers), stream=True)
+    except httpx.HTTPError:
+        await client.aclose()
+        return Response("HyperFrames 暂时不可用", status_code=503)
+    forwarded = {
+        k: v for k, v in upstream.headers.items()
+        if k in {"content-type", "content-length", "cache-control", "content-range", "accept-ranges"}
+    }
+
+    async def close_stream() -> None:
+        await upstream.aclose()
+        await client.aclose()
+
+    return StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code,
+                             headers=forwarded, background=BackgroundTask(close_stream))
+
+
+# Host routing keeps project scripts off the workbench origin on a single TCP port.
+app.router.routes.insert(0, Host("localhost", app=Router(routes=[
+    Route("/{path:path}", _preview_host, methods=["GET"]),
+])))
+
+
+@app.get("/preview/{path:path}", include_in_schema=False)
+def preview_redirect(request: Request) -> RedirectResponse:
+    return RedirectResponse(str(request.url.replace(hostname="localhost")), status_code=307)
 
 
 def actor_from(header: str | None) -> str:
@@ -118,6 +212,8 @@ def api_health() -> dict[str, Any]:
             "works": conn.execute("SELECT COUNT(*) AS n FROM works").fetchone()["n"],
         }
     counts.update(library_counts())
+    counts.update(bgm_counts())
+    counts.update(studio_counts())
     return {
         "ok": True,
         "name": "Personal Motion Hub",
@@ -165,6 +261,8 @@ def api_overview() -> dict[str, Any]:
             "SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM activity_log WHERE created_at >= ? GROUP BY day",
             ((datetime.now(timezone.utc) - timedelta(days=6)).date().isoformat(),),
         ).fetchall()
+        studio_projects = conn.execute("SELECT COUNT(*) AS n FROM studio_projects").fetchone()["n"]
+        studio_outputs = conn.execute("SELECT COUNT(*) AS n FROM studio_outputs").fetchone()["n"]
     day_counts = {row["day"]: row["n"] for row in day_rows}
     today = datetime.now(timezone.utc).date()
     trend = []
@@ -180,6 +278,9 @@ def api_overview() -> dict[str, Any]:
             "works": works,
             "activeJobs": job_counts["active"],
             "failedJobs": job_counts["failed"],
+            "studioProjects": studio_projects,
+            "studioOutputs": studio_outputs,
+            **bgm_counts(),
             **library_counts(),
         },
         "sources": [
@@ -305,12 +406,34 @@ def api_motion_detail(
     return item
 
 
+@app.post("/api/motions/{motion_id}/runtime-audit")
+def api_motion_runtime_audit(motion_id: str) -> dict[str, Any]:
+    try:
+        return audit_motion(motion_id)
+    except KeyError as exc:
+        raise _fail_not_found("动效素材") from exc
+
+
+@app.post("/api/motions/{motion_id}/smoke-render")
+def api_motion_smoke_render(motion_id: str) -> dict[str, Any]:
+    try:
+        return run_motion_smoke_render(motion_id)
+    except KeyError as exc:
+        raise _fail_not_found("动效素材") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"冒烟渲染失败：{exc}") from exc
+
+
 @app.post("/api/motions/{motion_id}/adopt")
 def api_motion_adopt(motion_id: str, x_pmh_actor: str | None = Header(default=None)) -> dict[str, Any]:
     try:
         return adopt_motion(motion_id)
     except KeyError as exc:
         raise _fail_not_found("动效素材") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"收录失败：{exc}") from exc
 
@@ -558,6 +681,16 @@ def api_collected_frames(
     return result
 
 
+@app.post("/api/collected/{video_id}/analyze")
+def api_collected_analyze(video_id: int) -> dict[str, Any]:
+    try:
+        return analyze_reference_video(video_id)
+    except KeyError as exc:
+        raise _fail_not_found("收集的视频") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"参考视频分析失败：{exc}") from exc
+
+
 @app.delete("/api/collected/{video_id}")
 def api_collected_delete(video_id: int) -> dict[str, Any]:
     if not delete_collected(video_id):
@@ -658,6 +791,7 @@ class WorkPublishRequest(BaseModel):
     prompt: str = ""
     projectPath: str = ""
     motionIds: list[str] = Field(default_factory=list)
+    referenceMotionIds: list[str] = Field(default_factory=list)
     confirmedByUser: bool = False
 
 
@@ -728,8 +862,1032 @@ def api_work_delete(work_id: int) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Motion Studio projects
+# ---------------------------------------------------------------------------
+
+
+class StudioProjectRequest(BaseModel):
+    title: str = ""
+    prompt: str = ""
+    keyMessage: str = ""
+    cta: str = ""
+    recipeKey: str = ""
+    aspectRatio: str = "16:9"
+    width: int = Field(default=1280, ge=2, le=4096)
+    height: int = Field(default=720, ge=2, le=4096)
+    fps: int = Field(default=30, ge=1, le=60)
+    durationSeconds: int = Field(default=15, ge=8, le=300)
+    styleId: str = ""
+    fontId: str = ""
+    motionIds: list[str] = Field(default_factory=list)
+    referenceMotionIds: list[str] = Field(default_factory=list)
+    soundId: str = ""
+    soundEnabled: bool = False
+    bgmId: str = ""
+    bgmEnabled: bool = False
+    bgmVolume: float = Field(default=0.18, ge=0.03, le=0.6)
+    referenceVideoIds: list[int] = Field(default_factory=list)
+    referenceStyleSummary: str = ""
+
+
+class StudioConversationRequest(BaseModel):
+    providerId: str
+    modelId: str
+    title: str = "新创作"
+
+
+class StudioTurnRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=20000)
+    providerId: str
+    modelId: str
+
+
+class StudioApproveRequest(BaseModel):
+    confirmedByUser: bool = False
+    title: str = ""
+    description: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class MusicGenerationSettingsRequest(BaseModel):
+    endpoint: str = ""
+    model: str = ""
+    apiKey: str = ""
+    timeoutSeconds: int = Field(default=300, ge=30, le=900)
+
+
+class BackgroundMusicUrlRequest(BaseModel):
+    url: str
+    title: str = ""
+    artist: str = ""
+    tags: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class BackgroundMusicUpdateRequest(BaseModel):
+    title: str | None = None
+    artist: str | None = None
+    tags: list[str] | None = None
+    notes: str | None = None
+
+
+class BackgroundMusicGenerateRequest(BaseModel):
+    confirmedByUser: bool = False
+    prompt: str
+    durationSeconds: int = Field(default=30, ge=8, le=300)
+    title: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+@app.get("/api/settings")
+def api_platform_settings() -> dict[str, Any]:
+    return platform_settings()
+
+
+@app.put("/api/settings/music-generation")
+def api_music_generation_settings_update(
+    payload: MusicGenerationSettingsRequest,
+) -> dict[str, Any]:
+    try:
+        return update_music_generation(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/bgm")
+def api_background_music(
+    q: str = "",
+    origin: str = "",
+    include_pending: bool = True,
+    limit: int = Query(60, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    return list_background_music(
+        q,
+        origin=origin,
+        include_pending=include_pending,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/bgm/{item_id}")
+def api_background_music_detail(item_id: str) -> dict[str, Any]:
+    item = get_background_music(item_id)
+    if not item:
+        raise _fail_not_found("背景音乐")
+    return item
+
+
+@app.post("/api/bgm/upload")
+async def api_background_music_upload(
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    artist: str = Form(""),
+    tags: str = Form(""),
+    notes: str = Form(""),
+) -> dict[str, Any]:
+    BGM_TMP_DIR.mkdir(parents=True, exist_ok=True)
+    suffix = Path(file.filename or "audio.mp3").suffix.lower() or ".mp3"
+    temporary = BGM_TMP_DIR / f"upload-{uuid.uuid4().hex}{suffix}"
+    try:
+        with temporary.open("wb") as output:
+            shutil.copyfileobj(file.file, output, length=1024 * 1024)
+        item = create_background_music(
+            temporary,
+            original_name=file.filename or temporary.name,
+            title=title,
+            artist=artist,
+            tags=tags,
+            notes=notes,
+        )
+        log_activity(
+            "bgm",
+            "upload",
+            target_id=item["id"],
+            message=f"背景音乐入库：{item['title']}",
+        )
+        return item
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        await file.close()
+        temporary.unlink(missing_ok=True)
+
+
+@app.post("/api/bgm/url")
+def api_background_music_url(payload: BackgroundMusicUrlRequest) -> dict[str, Any]:
+    try:
+        item = import_background_music_url(
+            payload.url,
+            title=payload.title,
+            artist=payload.artist,
+            tags=payload.tags,
+            notes=payload.notes,
+        )
+        log_activity(
+            "bgm",
+            "download",
+            target_id=item["id"],
+            message=f"背景音乐下载入库：{item['title']}",
+        )
+        return item
+    except (ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/bgm/generate")
+def api_background_music_generate(
+    payload: BackgroundMusicGenerateRequest,
+) -> dict[str, Any]:
+    try:
+        return generate_background_music(
+            confirmed_by_user=payload.confirmedByUser,
+            prompt=payload.prompt,
+            duration_seconds=payload.durationSeconds,
+            title=payload.title,
+            tags=payload.tags,
+        )
+    except (ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/bgm/{item_id}")
+def api_background_music_update(
+    item_id: str,
+    payload: BackgroundMusicUpdateRequest,
+) -> dict[str, Any]:
+    try:
+        return update_background_music(
+            item_id,
+            {key: value for key, value in payload.model_dump().items() if value is not None},
+        )
+    except KeyError as exc:
+        raise _fail_not_found("背景音乐") from exc
+
+
+@app.delete("/api/bgm/{item_id}")
+def api_background_music_delete(item_id: str) -> dict[str, Any]:
+    try:
+        deleted = delete_background_music(item_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not deleted:
+        raise _fail_not_found("背景音乐")
+    return {"ok": True}
+
+
+def legacy_read_only() -> None:
+    raise HTTPException(status_code=410, detail="旧项目已归档，请从动效工作台转换为 HyperFrames 项目")
+
+
+@app.get("/api/studio/catalog")
+def api_studio_catalog() -> dict[str, Any]:
+    return {
+        **studio_catalog(),
+        "projects": list_projects(limit=16)["items"],
+    }
+
+
+@app.get("/api/studio/providers")
+def api_studio_providers() -> dict[str, Any]:
+    agent = workspace_agent.session_status()
+    return {"providers": [{
+        "id":"codex-app-server", "label":"Codex App Server", "type":"app-server",
+        "available":bool(agent["executable"]), "models":agent["models"],
+    }]}
+
+
+@app.get("/api/studio/conversations")
+def api_studio_conversations(
+    limit: int = Query(50, ge=1, le=100),
+) -> dict[str, Any]:
+    return list_conversations(limit=limit)
+
+
+@app.post("/api/studio/conversations", dependencies=[Depends(legacy_read_only)])
+def api_studio_conversation_create(payload: StudioConversationRequest) -> dict[str, Any]:
+    try:
+        return create_conversation(
+            provider_id=payload.providerId,
+            model_id=payload.modelId,
+            title=payload.title,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Provider 不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/studio/conversations/{conversation_id}")
+def api_studio_conversation_detail(conversation_id: str) -> dict[str, Any]:
+    conversation = get_conversation(conversation_id)
+    if not conversation:
+        raise _fail_not_found("创作会话")
+    return conversation
+
+
+@app.post("/api/studio/conversations/{conversation_id}/turns", dependencies=[Depends(legacy_read_only)])
+def api_studio_conversation_turn(
+    conversation_id: str,
+    payload: StudioTurnRequest,
+) -> dict[str, Any]:
+    try:
+        return start_turn(
+            conversation_id,
+            message=payload.message,
+            provider_id=payload.providerId,
+            model_id=payload.modelId,
+        )
+    except KeyError as exc:
+        raise _fail_not_found("创作会话") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post(
+    "/api/studio/conversations/{conversation_id}/turns/{turn_id}/cancel", dependencies=[Depends(legacy_read_only)]
+)
+def api_studio_conversation_cancel(
+    conversation_id: str,
+    turn_id: str,
+) -> dict[str, Any]:
+    try:
+        return cancel_turn(conversation_id, turn_id)
+    except KeyError as exc:
+        raise _fail_not_found("创作回合") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post(
+    "/api/studio/conversations/{conversation_id}/turns/{turn_id}/materialize", dependencies=[Depends(legacy_read_only)]
+)
+def api_studio_conversation_materialize(
+    conversation_id: str,
+    turn_id: str,
+) -> dict[str, Any]:
+    try:
+        return materialize_turn(conversation_id, turn_id)
+    except KeyError as exc:
+        raise _fail_not_found("创作会话") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/studio/projects")
+def api_studio_projects(
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    return list_projects(limit=limit, offset=offset)
+
+
+@app.post("/api/studio/projects", dependencies=[Depends(legacy_read_only)])
+def api_studio_project_create(
+    payload: StudioProjectRequest,
+    x_pmh_actor: str | None = Header(default=None),
+) -> dict[str, Any]:
+    if not payload.prompt.strip() and not payload.keyMessage.strip():
+        raise HTTPException(status_code=400, detail="请先描述要做的动效")
+    try:
+        return create_project(payload.model_dump(), actor=actor_from(x_pmh_actor))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/studio/projects/{project_id}")
+def api_studio_project_detail(project_id: str) -> dict[str, Any]:
+    item = get_project(project_id)
+    if not item:
+        raise _fail_not_found("动效项目")
+    return item
+
+
+@app.post("/api/studio/projects/{project_id}/approve", dependencies=[Depends(legacy_read_only)])
+def api_studio_project_approve(
+    project_id: str,
+    payload: StudioApproveRequest,
+) -> dict[str, Any]:
+    try:
+        return approve_project(
+            project_id,
+            confirmed_by_user=payload.confirmedByUser,
+            title=payload.title,
+            description=payload.description,
+            tags=payload.tags,
+        )
+    except KeyError as exc:
+        raise _fail_not_found("动效项目") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.put("/api/studio/projects/{project_id}", dependencies=[Depends(legacy_read_only)])
+def api_studio_project_update(
+    project_id: str,
+    payload: StudioProjectRequest,
+    x_pmh_actor: str | None = Header(default=None),
+) -> dict[str, Any]:
+    if not payload.prompt.strip() and not payload.keyMessage.strip():
+        raise HTTPException(status_code=400, detail="请先描述要做的动效")
+    try:
+        return update_project(project_id, payload.model_dump(), actor=actor_from(x_pmh_actor))
+    except KeyError as exc:
+        raise _fail_not_found("动效项目") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/projects/{project_id}/render", dependencies=[Depends(legacy_read_only)])
+def api_studio_project_render(project_id: str) -> dict[str, Any]:
+    try:
+        return start_render_job(project_id)
+    except KeyError as exc:
+        raise _fail_not_found("动效项目") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/studio/projects/{project_id}/render")
+def api_studio_project_render_status(project_id: str) -> dict[str, Any]:
+    if not get_project(project_id):
+        raise _fail_not_found("动效项目")
+    job = get_render_job(project_id)
+    if not job:
+        raise _fail_not_found("渲染任务")
+    return job
+
+
+@app.post("/api/studio/projects/{project_id}/render/cancel", dependencies=[Depends(legacy_read_only)])
+def api_studio_project_render_cancel(project_id: str) -> dict[str, Any]:
+    try:
+        return cancel_render_job(project_id)
+    except KeyError as exc:
+        raise _fail_not_found("渲染任务") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/studio/projects/{project_id}/outputs", dependencies=[Depends(legacy_read_only)])
+async def api_studio_project_output(
+    project_id: str,
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    if not get_project(project_id):
+        raise _fail_not_found("动效项目")
+    STUDIO_TMP_DIR.mkdir(parents=True, exist_ok=True)
+    suffix = Path(file.filename or "composition.webm").suffix.lower() or ".webm"
+    temporary = STUDIO_TMP_DIR / f"recording-{uuid.uuid4().hex}{suffix}"
+    try:
+        with temporary.open("wb") as out:
+            shutil.copyfileobj(file.file, out, length=1024 * 1024)
+        if temporary.stat().st_size == 0:
+            raise ValueError("录制文件为空")
+        return save_output(project_id, temporary, source_name=file.filename or temporary.name)
+    except KeyError as exc:
+        raise _fail_not_found("动效项目") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"MP4 导出失败：{exc}") from exc
+    finally:
+        await file.close()
+        temporary.unlink(missing_ok=True)
+
+
+@app.delete("/api/studio/projects/{project_id}", dependencies=[Depends(legacy_read_only)])
+def api_studio_project_delete(
+    project_id: str,
+    x_pmh_actor: str | None = Header(default=None),
+) -> dict[str, Any]:
+    try:
+        deleted = delete_project(project_id, actor=actor_from(x_pmh_actor))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not deleted:
+        raise _fail_not_found("动效项目")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
 # Downloader settings
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Workspace-based HyperFrames workbench
+# ---------------------------------------------------------------------------
+
+
+class WorkspaceReferenceRequest(BaseModel):
+    videoId: int | None = None
+    url: str = ""
+    filePath: str = ""
+
+
+class WorkspaceVideoSpec(BaseModel):
+    width: int = 1920
+    height: int = 1080
+    fps: int = 30
+    durationMode: str = "fixed"
+    durationSeconds: float | None = 10
+
+
+class WorkspaceCreateRequest(WorkspaceVideoSpec):
+    title: str = ""
+    prompt: str = ""
+    permission: str = ""
+    modelId: str = ""
+    reference: WorkspaceReferenceRequest | None = None
+
+
+class WorkspaceUpdateRequest(BaseModel):
+    title: str | None = None
+    permission: str | None = None
+    modelId: str | None = None
+    videoSpec: WorkspaceVideoSpec | None = None
+
+
+class WorkspaceTurnRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=20000)
+    permission: str | None = None
+    modelId: str | None = None
+    attachments: dict[str, Any] = Field(default_factory=dict)
+    dispatch: str = "start"
+    turnId: str = ""
+
+
+class WorkspaceApprovalRequest(BaseModel):
+    decision: str = "decline"
+    response: dict[str, Any] = Field(default_factory=dict)
+
+
+class QueueAction(BaseModel):
+    action: str
+    turnId: str = ""
+    message: str = Field(default="", max_length=20000)
+
+
+class FrameRequest(BaseModel):
+    revision: str
+    time: float = Field(ge=0, le=86400)
+    x: float | None = Field(default=None, ge=0, le=1)
+    y: float | None = Field(default=None, ge=0, le=1)
+
+
+class WorkspaceVariablesRequest(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceRenderRequest(BaseModel):
+    kind: str = "final"
+    quality: str = "looks"
+    variables: dict[str, Any] = Field(default_factory=dict)
+    fps: int | None = None
+    resolution: str | None = None
+
+
+class WorkspaceApproveRequest(BaseModel):
+    confirmedByUser: bool = False
+    title: str = ""
+    description: str = ""
+    tags: list[str] = Field(default_factory=list)
+    renderId: str | None = None
+
+
+class WorkspaceSettingsRequest(BaseModel):
+    projectsRoot: str = ""
+    model_config = {"extra": "forbid"}
+
+
+@app.get("/api/workspaces/settings")
+def api_workspace_settings() -> dict[str, Any]:
+    return {
+        **workspace_service.workspace_settings(),
+        "sidecar": hyperframes_worker.sidecar_status(),
+        "skill": workspace_service.skill_install_status(),
+        "agent": workspace_agent.session_status(),
+    }
+
+
+@app.put("/api/workspaces/settings")
+def api_workspace_settings_update(payload: WorkspaceSettingsRequest) -> dict[str, Any]:
+    try:
+        return {
+            **workspace_service.save_workspace_settings(payload.model_dump(exclude_unset=True)),
+            "sidecar": hyperframes_worker.sidecar_status(),
+            "agent": workspace_agent.session_status(),
+            "skill": workspace_service.skill_install_status(),
+        }
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/workspaces/skill/install")
+def api_workspace_skill_install() -> dict[str, Any]:
+    try:
+        return workspace_service.install_skill()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/workspaces/sidecar")
+def api_workspace_sidecar() -> dict[str, Any]:
+    return hyperframes_worker.sidecar_status()
+
+
+@app.get("/api/workspaces/agent")
+def api_workspace_agent() -> dict[str, Any]:
+    return workspace_agent.session_status()
+
+
+class CodexConnectionRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    name: str = Field(min_length=1, max_length=80)
+    command: str = ""
+    home: str = ""
+    activate: bool = False
+
+
+@app.post("/api/workspaces/agent/connections")
+def api_codex_connection_create(payload: CodexConnectionRequest):
+    return api_codex_connection_save(None, payload)
+
+
+@app.put("/api/workspaces/agent/connections/{connection_id}")
+def api_codex_connection_save(connection_id: str | None, payload: CodexConnectionRequest):
+    try:
+        return workspace_agent.save_connection(**payload.model_dump(), connection_id=connection_id)
+    except (ValueError,OSError) as exc:
+        raise HTTPException(400,str(exc)) from exc
+
+
+@app.post("/api/workspaces/agent/connections/{connection_id}/activate")
+def api_codex_connection_activate(connection_id: str):
+    try:
+        return workspace_agent.activate_connection(connection_id)
+    except ValueError as exc:
+        raise HTTPException(400,str(exc)) from exc
+
+
+@app.post("/api/workspaces/reference-upload")
+async def api_workspace_reference_upload(file: UploadFile = File(...)) -> dict[str, Any]:
+    suffix = Path(file.filename or "reference.mp4").suffix.lower() or ".mp4"
+    if suffix not in {".mp4", ".mov", ".m4v", ".webm", ".mkv"}:
+        raise HTTPException(status_code=400, detail="仅支持视频文件作为参考")
+    target_dir = DATA_DIR / "tmp" / "workspace-reference"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"{uuid.uuid4().hex}{suffix}"
+    try:
+        with target.open("wb") as output:
+            shutil.copyfileobj(file.file, output, length=1024 * 1024)
+        if target.stat().st_size == 0:
+            raise ValueError("参考视频为空")
+        return {"filePath": str(target), "name": file.filename or target.name}
+    except ValueError as exc:
+        target.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        await file.close()
+
+
+@app.get("/api/workspaces")
+def api_workspaces_list(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    return workspace_service.list_workspaces(limit=limit, offset=offset)
+
+
+@app.get("/api/workspaces/history")
+def api_workspace_history(q: str = Query("", max_length=200), offset: int = Query(0,ge=0),
+                          limit: int = Query(30,ge=1,le=100)) -> dict[str,Any]:
+    return workspace_service.conversation_history(q, offset, limit)
+
+
+@app.post("/api/workspaces")
+def api_workspace_create(payload: WorkspaceCreateRequest) -> dict[str, Any]:
+    data = payload.model_dump()
+    reference = data.get("reference") or {}
+    if reference.get("filePath"):
+        upload = Path(reference["filePath"]).resolve()
+        if upload.parent != (DATA_DIR / "tmp" / "workspace-reference").resolve() or not upload.is_file():
+            raise HTTPException(status_code=400, detail="请先上传参考视频")
+    if not any(reference.get(key) for key in ("videoId", "url", "filePath")):
+        data["reference"] = None
+    try:
+        return workspace_service.create_workspace(data)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/workspaces/{project_id}")
+def api_workspace_detail(project_id: str) -> dict[str, Any]:
+    item = workspace_service.get_workspace(project_id)
+    if not item:
+        raise _fail_not_found("动效工作区")
+    return item
+
+
+@app.patch("/api/workspaces/{project_id}")
+def api_workspace_update(project_id: str, payload: WorkspaceUpdateRequest,
+                         x_pmh_actor: str | None = Header(default=None)) -> dict[str, Any]:
+    if payload.videoSpec is not None and actor_from(x_pmh_actor) != "user":
+        raise HTTPException(status_code=403, detail="只有用户可以修改视频规格")
+    try:
+        return workspace_service.update_workspace(
+            project_id, {key: value for key, value in payload.model_dump().items() if value is not None}
+        )
+    except KeyError as exc:
+        raise _fail_not_found("动效工作区") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.delete("/api/workspaces/{project_id}")
+def api_workspace_delete(project_id: str) -> dict[str, Any]:
+    try:
+        if not workspace_service.delete_workspace(project_id):
+            raise _fail_not_found("动效工作区")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.post("/api/workspaces/{project_id}/turns")
+def api_workspace_turn(project_id: str, payload: WorkspaceTurnRequest) -> dict[str, Any]:
+    try:
+        if payload.dispatch == "queue":
+            return workspace_chat.enqueue(project_id,payload.model_dump(exclude={"turnId","dispatch"}))
+        if payload.dispatch == "steer":
+            workspace_agent.steer_turn(project_id, payload.turnId, payload.message, payload.attachments)
+            return workspace_service.get_workspace(project_id)
+        if payload.dispatch != "start":
+            raise ValueError("未知发送方式")
+        return workspace_service.start_workspace_turn(
+            project_id,
+            message=payload.message,
+            permission=payload.permission,
+            model_id=payload.modelId,
+            attachments=payload.attachments,
+        )
+    except KeyError as exc:
+        raise _fail_not_found("动效工作区") from exc
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/workspaces/{project_id}/turns/{turn_id}/cancel")
+def api_workspace_turn_cancel(project_id: str, turn_id: str) -> dict[str, Any]:
+    try:
+        return workspace_agent.cancel_turn(project_id, turn_id)
+    except KeyError as exc:
+        raise _fail_not_found("回合") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/workspaces/{project_id}/approvals/{approval_id}")
+def api_workspace_approval(project_id: str, approval_id: str, payload: WorkspaceApprovalRequest) -> dict[str, Any]:
+    try:
+        return workspace_service.resolve_approval(approval_id, payload.decision, project_id, payload.response)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise _fail_not_found("审批") from exc
+
+
+@app.get("/api/workspaces/{project_id}/events")
+def api_workspace_events(project_id: str, after: int = Query(0, ge=0)) -> dict[str, Any]:
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM workspaces WHERE id=?", (project_id,)).fetchone():
+            raise _fail_not_found("动效工作区")
+        active = conn.execute("SELECT id FROM workspace_turns WHERE project_id=? AND status IN ('queued','running')", (project_id,)).fetchone()
+        rows = conn.execute(
+            """
+            SELECT e.* FROM workspace_turn_events e
+            JOIN workspace_turns t ON t.id=e.turn_id
+            WHERE t.project_id=? AND e.id>?
+            ORDER BY e.id LIMIT 500
+            """,
+            (project_id, after),
+        ).fetchall()
+    return {
+        "running": bool(active),
+        "items": [
+            {
+                "id": row["id"],
+                "turnId": row["turn_id"],
+                "seq": row["seq"],
+                "type": row["event_type"],
+                "payload": json_loads(row["payload_json"], {}),
+                "createdAt": row["created_at"],
+            }
+            for row in rows
+        ]
+    }
+
+
+@app.websocket("/api/workspaces/{project_id}/stream")
+async def workspace_stream(socket: WebSocket, project_id: str, after: int = 0):
+    if socket.headers.get("origin") not in {None, "http://127.0.0.1:4780"}:
+        await socket.close(code=1008)
+        return
+    if not await run_in_threadpool(workspace_service.current_revision, project_id):
+        await socket.close(code=1008)
+        return
+    await socket.accept()
+    entry = workspace_chat.subscribe(project_id)
+    _, signal = entry
+    # Read from the durable journal, including events produced before the upgrade.
+    # A slow client only holds a wake-up flag rather than a second unbounded queue.
+    disconnect = asyncio.create_task(socket.receive())
+    try:
+        while not disconnect.done():
+            signal.clear()
+            data = await run_in_threadpool(api_workspace_events,project_id,after)
+            await socket.send_json(data)
+            if data["items"]:
+                after = data["items"][-1]["id"]
+                if len(data["items"]) == 500:
+                    continue
+            wake = asyncio.create_task(signal.wait())
+            try:
+                await asyncio.wait([disconnect,wake],timeout=20,return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                wake.cancel()
+    except (WebSocketDisconnect, OSError, HTTPException):
+        pass
+    finally:
+        disconnect.cancel()
+        workspace_chat.unsubscribe(project_id, entry)
+
+
+@app.get("/api/workspaces/skills/catalog")
+def skill_catalog():
+    return {"skills": sorted(workspace_chat.skills())}
+
+
+@app.get("/api/workspaces/{project_id}/context")
+def workspace_context(project_id: str):
+    try:
+        return workspace_chat.context_catalog(project_id)
+    except KeyError as exc:
+        raise _fail_not_found("项目") from exc
+
+
+@app.post("/api/workspaces/{project_id}/queue/{entry_id}")
+def update_queue(project_id: str, entry_id: str, payload: QueueAction):
+    try:
+        return workspace_chat.change_queue(project_id,entry_id,payload.action,payload.message,payload.turnId)
+    except KeyError as exc:
+        raise _fail_not_found("排队消息") from exc
+    except (ValueError,RuntimeError,OSError) as exc:
+        raise HTTPException(409,str(exc)) from exc
+
+
+@app.post("/api/workspaces/{project_id}/attachments")
+def add_attachment(project_id: str, file: UploadFile = File(...)):
+    try:
+        return workspace_chat.upload(project_id,file.filename or "attachment",file.file)
+    except KeyError as exc:
+        raise _fail_not_found("项目") from exc
+    except (ValueError,OSError) as exc:
+        raise HTTPException(400,str(exc)) from exc
+
+
+@app.get("/api/workspaces/{project_id}/attachments/{name}")
+def get_attachment(project_id: str, name: str):
+    try:
+        info = workspace_chat.attachment_info(project_id,name)
+        path = workspace_chat.attachment_path(project_id,name)
+        return FileResponse(path, filename=info["name"], content_disposition_type="inline" if info["image"] else "attachment",
+                            headers={"X-Content-Type-Options":"nosniff"})
+    except (KeyError,ValueError) as exc:
+        raise _fail_not_found("附件") from exc
+
+
+@app.post("/api/workspaces/{project_id}/frame")
+def capture_frame(project_id: str, payload: FrameRequest):
+    try:
+        return workspace_chat.frame(project_id,payload.revision,payload.time,payload.x,payload.y)
+    except KeyError as exc:
+        raise _fail_not_found("版本") from exc
+    except (ValueError,RuntimeError,OSError,httpx.HTTPError) as exc:
+        raise HTTPException(409,str(exc)) from exc
+
+
+@app.post("/api/workspaces/{project_id}/fork/{turn_id}")
+def fork_workspace(project_id: str, turn_id: str):
+    try:
+        return workspace_chat.fork_project(project_id,turn_id)
+    except KeyError as exc:
+        raise _fail_not_found("项目") from exc
+    except (ValueError,OSError) as exc:
+        raise HTTPException(409,str(exc)) from exc
+
+
+@app.get("/api/workspaces/{project_id}/file-diff")
+def workspace_file_diff(project_id: str, before: str, after: str, path: str):
+    try:
+        return workspace_chat.file_diff(project_id,before,after,path)
+    except KeyError as exc:
+        raise _fail_not_found("版本") from exc
+    except (ValueError,OSError) as exc:
+        raise HTTPException(409,str(exc)) from exc
+
+
+@app.post("/api/workspaces/{project_id}/revisions/{revision_id}/restore")
+def api_workspace_restore(project_id: str, revision_id: str) -> dict[str, Any]:
+    try:
+        revision = workspace_service.restore_revision(project_id, revision_id)
+        workspace_service.queue_checks(project_id, revision["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise _fail_not_found("版本") from exc
+    item = workspace_service.get_workspace(project_id)
+    return {"revision": revision, "workspace": item}
+
+
+@app.get("/api/workspaces/{project_id}/diff")
+def api_workspace_diff(project_id: str, from_revision: str = Query(alias="from"), to_revision: str = Query(alias="to")) -> dict[str, Any]:
+    if not workspace_service.get_workspace(project_id):
+        raise _fail_not_found("动效工作区")
+    try:
+        return workspace_service.workspace_diff(project_id, from_revision, to_revision)
+    except KeyError as exc:
+        raise _fail_not_found("版本") from exc
+
+
+@app.put("/api/workspaces/{project_id}/variables")
+def api_workspace_variables(project_id: str, payload: WorkspaceVariablesRequest) -> dict[str, Any]:
+    if not workspace_service.get_workspace(project_id):
+        raise _fail_not_found("动效工作区")
+    try:
+        result = workspace_service.save_variables(project_id, payload.values)
+        if not result["revision"].get("unchanged"):
+            workspace_service.queue_checks(project_id, result["revision"]["id"])
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/workspaces/{project_id}/render")
+def api_workspace_render(project_id: str, payload: WorkspaceRenderRequest) -> dict[str, Any]:
+    try:
+        return workspace_service.start_workspace_render(
+            project_id,
+            kind=payload.kind,
+            quality=payload.quality,
+            variables=payload.variables,
+            fps=payload.fps,
+            resolution=payload.resolution,
+        )
+    except KeyError as exc:
+        raise _fail_not_found("动效工作区") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/workspaces/{project_id}/render")
+def api_workspace_render_status(project_id: str) -> dict[str, Any]:
+    if not workspace_service.get_workspace(project_id):
+        raise _fail_not_found("动效工作区")
+    render = workspace_service.latest_render(project_id)
+    if not render:
+        raise _fail_not_found("渲染任务")
+    return workspace_service._render_dict(render)
+
+
+@app.post("/api/workspaces/{project_id}/render/cancel")
+def api_workspace_render_cancel(project_id: str) -> dict[str, Any]:
+    try:
+        return workspace_service.cancel_workspace_render(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _workspace_file_response(path_value: str | None, media_type: str | None = None) -> FileResponse:
+    if not path_value or not Path(path_value).is_file():
+        raise _fail_not_found("文件")
+    return FileResponse(path_value, media_type=media_type)
+
+
+@app.get("/api/workspaces/{project_id}/renders/{render_id}/video")
+def api_workspace_render_video(project_id: str, render_id: str) -> FileResponse:
+    render = workspace_service.get_render(project_id, render_id)
+    if not render:
+        raise _fail_not_found("成片")
+    return _workspace_file_response(render.get("output_path"), "video/mp4")
+
+
+@app.get("/api/workspaces/{project_id}/renders/{render_id}/cover")
+def api_workspace_render_cover(project_id: str, render_id: str) -> FileResponse:
+    render = workspace_service.get_render(project_id, render_id)
+    if not render:
+        raise _fail_not_found("封面")
+    return _workspace_file_response(render.get("cover_path"), "image/jpeg")
+
+
+@app.get("/api/workspaces/{project_id}/artifacts/{artifact_id}")
+def api_workspace_artifact(project_id: str, artifact_id: int) -> FileResponse:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM workspace_artifacts WHERE id=? AND project_id=?", (artifact_id, project_id)
+        ).fetchone()
+    if not row:
+        raise _fail_not_found("产物")
+    if not row["path"]:
+        return JSONResponse(json_loads(row["meta_json"], {}))
+    return _workspace_file_response(row["path"])
+
+
+@app.get("/api/workspaces/{project_id}/reference/frames/{name}")
+def api_workspace_reference_frame(project_id: str, name: str) -> FileResponse:
+    if not workspace_service.get_workspace(project_id):
+        raise _fail_not_found("动效工作区")
+    directory = workspace_service.project_dir(project_id) / "reference" / "frames"
+    target = (directory / name).resolve()
+    if not target.is_file() or not target.is_relative_to(directory.resolve()):
+        raise _fail_not_found("参考帧")
+    return FileResponse(target)
+
+
+@app.post("/api/workspaces/{project_id}/approve")
+def api_workspace_approve(project_id: str, payload: WorkspaceApproveRequest,
+                          x_pmh_actor: str | None = Header(default=None)) -> dict[str, Any]:
+    if actor_from(x_pmh_actor) != "user":
+        raise HTTPException(status_code=403, detail="请由用户在工作台确认满意并收录")
+    try:
+        return workspace_service.approve_workspace(
+            project_id,
+            confirmed_by_user=payload.confirmedByUser,
+            title=payload.title,
+            description=payload.description,
+            tags=payload.tags,
+            render_id=payload.renderId,
+        )
+    except KeyError as exc:
+        raise _fail_not_found("动效工作区") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/workspaces/convert/{old_project_id}")
+def api_workspace_convert_old(old_project_id: str) -> dict[str, Any]:
+    try:
+        project = workspace_service.convert_old_studio_project(old_project_id)
+        workspace_service.queue_checks(project["id"], project["currentRevision"])
+        return project
+    except KeyError as exc:
+        raise _fail_not_found("旧项目") from exc
+
+
+@app.get("/api/studio/legacy/projects")
+def api_workspace_old_studio() -> dict[str, Any]:
+    return list_projects(limit=100)
 
 
 class DownloaderSettings(BaseModel):
@@ -810,13 +1968,26 @@ for route, directory in [
     ("/media/upstream/jxd", JXD_DIR),
     ("/media/collected", COLLECTED_DIR),
     ("/media/works", WORKS_DIR),
+    ("/media/studio", STUDIO_DIR),
+    ("/media/bgm", BGM_DIR),
 ]:
     directory.mkdir(parents=True, exist_ok=True)
     app.mount(route, StaticFiles(directory=str(directory)), name=f"static-{route.strip('/').replace('/', '-')}")
 
 WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
 if WEB_DIST.is_dir():
-    app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="web")
+    ASSET_DIR = WEB_DIST / "assets"
+    if ASSET_DIR.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(ASSET_DIR)), name="web-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa_fallback(full_path: str) -> FileResponse:
+        if full_path.startswith(("api/", "media/")):
+            raise HTTPException(status_code=404, detail="Not Found")
+        candidate = (WEB_DIST / full_path).resolve()
+        if candidate.is_file() and candidate.is_relative_to(WEB_DIST.resolve()):
+            return FileResponse(candidate)
+        return FileResponse(WEB_DIST / "index.html")
 else:
     @app.get("/")
     def root_placeholder() -> dict[str, Any]:

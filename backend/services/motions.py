@@ -170,6 +170,13 @@ def _decorate(row: dict[str, Any]) -> dict[str, Any]:
         "files": json_loads(row.get("files_json"), []),
         "width": row.get("width"),
         "height": row.get("height"),
+        "runtimeStatus": row.get("runtime_status") or "unverified",
+        "runtimeMode": row.get("runtime_mode") or "recipe",
+        "runtimeEntry": row.get("runtime_entry") or "",
+        "runtimeExport": row.get("runtime_export") or "",
+        "runtimeNote": row.get("runtime_note") or "",
+        "runtimeAuditedAt": row.get("runtime_audited_at"),
+        "smokeRenderedAt": row.get("smoke_rendered_at"),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -219,6 +226,12 @@ def motion_facets() -> dict[str, Any]:
                 "SELECT vibe, COUNT(*) AS n FROM motions WHERE vibe<>'' GROUP BY vibe ORDER BY n DESC, vibe"
             ).fetchall()
         ]
+        runtime_rows = conn.execute(
+            """
+            SELECT runtime_status, COUNT(*) AS n
+            FROM motions GROUP BY runtime_status
+            """
+        ).fetchall()
     return {
         "total": total,
         "adopted": adopted,
@@ -226,6 +239,10 @@ def motion_facets() -> dict[str, Any]:
         "sources": sources,
         "categories": categories,
         "vibes": vibes,
+        "runtime": {
+            row["runtime_status"] or "unverified": row["n"]
+            for row in runtime_rows
+        },
     }
 
 
@@ -584,6 +601,11 @@ def adopt_motion(motion_id: str) -> dict[str, Any]:
         detail = get_motion(motion_id, include_adoption=True)
         assert detail is not None
         return detail
+    if (
+        item.get("runtimeStatus") != "runnable"
+        or not item.get("smokeRenderedAt")
+    ):
+        raise ValueError("候选素材必须先通过运行审计和冒烟渲染，之后才能转正")
     safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "-", f"{item['source']}-{item['upstreamId']}").strip("-")
     target_dir = LIBRARY_DIR / "motions" / safe_name
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -623,6 +645,9 @@ def adopt_motion(motion_id: str) -> dict[str, Any]:
         message=f"收录 {item['title']} 到本地正式库",
         meta={"source": item["source"], "fileCount": manifest.get("fileCount")},
     )
+    from .motion_selection import audit_motion
+
+    audit_motion(motion_id)
     detail = get_motion(motion_id, include_adoption=True)
     assert detail is not None
     return detail
@@ -638,6 +663,9 @@ def unadopt_motion(motion_id: str) -> dict[str, Any]:
             (now_iso(), motion_id),
         )
     log_activity("motion", "unadopt", actor="user", target_id=motion_id, message=f"从正式库移除 {row['title']}")
+    from .motion_selection import audit_motion
+
+    audit_motion(motion_id)
     detail = get_motion(motion_id, include_adoption=True)
     assert detail is not None
     return detail

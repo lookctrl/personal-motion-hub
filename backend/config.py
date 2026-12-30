@@ -25,10 +25,19 @@ WORKS_DIR = DATA_DIR / "works"
 WORKS_ORIGINAL_DIR = WORKS_DIR / "originals"
 WORKS_PROXY_DIR = WORKS_DIR / "proxies"
 WORKS_COVER_DIR = WORKS_DIR / "covers"
+STUDIO_DIR = DATA_DIR / "studio"
+STUDIO_OUTPUT_DIR = STUDIO_DIR / "outputs"
+STUDIO_COVER_DIR = STUDIO_DIR / "covers"
+STUDIO_TMP_DIR = STUDIO_DIR / "tmp"
+BGM_DIR = DATA_DIR / "bgm"
+BGM_AUDIO_DIR = BGM_DIR / "audio"
+BGM_TMP_DIR = BGM_DIR / "tmp"
 MODEL_DIR = DATA_DIR / "models" / "multilingual-e5-small"
 TMP_DIR = DATA_DIR / "tmp"
 CONFIG_DIR = DATA_DIR / "config"
 COOKIE_FILE = CONFIG_DIR / "cookies.txt"
+RENDERER_DIR = ROOT / "renderer"
+RENDERER_PUBLIC_DIR = RENDERER_DIR / "public"
 
 HOST = os.environ.get("PMH_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PMH_PORT", "4780"))
@@ -93,9 +102,15 @@ ALL_DIRS = [
     WORKS_ORIGINAL_DIR,
     WORKS_PROXY_DIR,
     WORKS_COVER_DIR,
+    STUDIO_OUTPUT_DIR,
+    STUDIO_COVER_DIR,
+    STUDIO_TMP_DIR,
+    BGM_AUDIO_DIR,
+    BGM_TMP_DIR,
     MODEL_DIR,
     TMP_DIR,
     CONFIG_DIR,
+    RENDERER_PUBLIC_DIR,
 ]
 
 

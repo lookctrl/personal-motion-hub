@@ -158,6 +158,7 @@ export const SWEEP = {
   wave: {} as SweepWave,
   letGo: 240,
   from: 'top' as SweepFrom,
+  ringAspect: 1, // horizontal radius relative to the vertical radius, for a centered band
   colors: null as readonly string[] | null,
   edge: 0,
   tones: 1,
@@ -250,6 +251,7 @@ uniform float uTight;
 uniform vec2  uTravel;      // where the crest starts and ends, in screens from the side it leaves
 uniform float uFrom;        // 0 top, 1 bottom, 2 left, 3 right, 4 a ring from uOrigin
 uniform vec2  uOrigin;      // where the ring opens, in pixels from the top left corner
+uniform float uRingAspect;
 uniform float uEdge;        // how far in from the edges its colour is left, in pixels (0: none)
 uniform float uWake;        // how long the wake behind the front is, in pixels (0: a crest)
 uniform float uLine;        // how thick the pale line at the front is, in pixels
@@ -313,7 +315,7 @@ void main() {
   float d;
   if (uFrom > 3.5) {
     // A ring: how far out from where it opened, in screen heights.
-    d = distance(s * uRes, uOrigin) / uRes.y - pos;
+    d = length((s * uRes - uOrigin) / vec2(uRingAspect, 1.0)) / uRes.y - pos;
   } else {
     // A band: away from the side it leaves, down the screen from the top.
     bool sideways = uFrom > 1.5;
@@ -457,7 +459,7 @@ function bandOf(): Band | null {
   gl.enableVertexAttribArray(attr)
   gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
   const at: Band['at'] = {}
-  for (const name of ['uRes', 'uTime', 'uProgress', 'uAlpha', 'uTight', 'uTravel', 'uHue', 'uBrightness', 'uSwell', 'uCurve', 'uCenter', 'uFrom', 'uOrigin', 'uEdge', 'uWake', 'uLine', 'uDots', 'uDpr', 'uLinger', 'uUnder', 'uUnderR', 'uUnderA', 'uDusk', 'uTones', 'uStops', 'uC0', 'uC1', 'uC2', 'uC3', 'uPalA', 'uPalB', 'uPalC', 'uPalD']) at[name] = gl.getUniformLocation(program, name)
+  for (const name of ['uRes', 'uTime', 'uProgress', 'uAlpha', 'uTight', 'uTravel', 'uHue', 'uBrightness', 'uSwell', 'uCurve', 'uCenter', 'uFrom', 'uOrigin', 'uRingAspect', 'uEdge', 'uWake', 'uLine', 'uDots', 'uDpr', 'uLinger', 'uUnder', 'uUnderR', 'uUnderA', 'uDusk', 'uTones', 'uStops', 'uC0', 'uC1', 'uC2', 'uC3', 'uPalA', 'uPalB', 'uPalC', 'uPalD']) at[name] = gl.getUniformLocation(program, name)
   // Over the whole screen and over everything; it takes no press, and no glass pictures it.
   canvas.setAttribute('aria-hidden', 'true')
   canvas.setAttribute('data-glass-skip', '')
@@ -1150,8 +1152,9 @@ export function sweepPage({ at: point, keep, under = keep, span, above, tune, wo
   // (With a wake it goes on until the colour on the last edge has gone: that colour ages by how far behind the front it is.)
   const linger = Math.max(0.2, S.linger)
   const tail = waked ? linger : Math.max(0.2, Math.sqrt(4.6 / S.tight))
-  /** The farthest corner of the screen from the point, in screen heights. */
-  const reach = Math.hypot(Math.max(point.x, W - point.x), Math.max(point.y, H - point.y)) / H
+  // Match the shader, the view-transition cutout and the last corner in the same coordinates.
+  const ringAspect = ring ? Math.max(0.1, S.ringAspect) : 1
+  const reach = Math.hypot(Math.max(point.x, W - point.x) / ringAspect, Math.max(point.y, H - point.y)) / H
   // The crest's travel: a band starts off the screen and goes on past the other side, its
   // trailing ends with it; a ring opens from nothing and goes on past the farthest corner.
   const travel = ring ? { start: 0, end: reach + tail } : { start: -0.2, end: 1 + tail + S.curve }
@@ -1170,9 +1173,9 @@ export function sweepPage({ at: point, keep, under = keep, span, above, tune, wo
       // The screen with a hole in it: its corners, then round the ring.
       const corners = [[-0.02, -0.02], [1.02, -0.02], [1.02, 1.02], [-0.02, 1.02], [-0.02, -0.02]]
       for (const [x, y] of corners) add(x * W, y * H)
-      for (let i = 0; i <= 48; i++) {
-        const turn = (i / 48) * Math.PI * 2
-        add(point.x + Math.cos(turn) * pos * H, point.y + Math.sin(turn) * pos * H)
+      for (let i = 0; i <= 128; i++) {
+        const turn = (i / 128) * Math.PI * 2
+        add(point.x + Math.cos(turn) * pos * H * ringAspect, point.y + Math.sin(turn) * pos * H)
       }
       return `polygon(evenodd, ${points.join(', ')})`
     }
@@ -1188,13 +1191,14 @@ export function sweepPage({ at: point, keep, under = keep, span, above, tune, wo
   /**
    * The old page runs into the new one under the band (`soft`): this far either side of the
    * crest, in CSS px. glimm's own: 1.2 half-widths of the band, a half-width being half the
-   * travel over the root of `tight`. A band from a side only: a ring cuts.
+   * travel over the root of `tight`. A ring uses a radial gradient with the same width.
    */
   const along = sideways ? W : H
-  const zone = ring ? 0 : (Math.max(0, S.soft) * 0.5 * along) / Math.sqrt(S.tight)
-  const veil = zone > 0 ? veilOf({ zone, along, lag: S.curve * along, center, sideways, far }) : null
+  const zone = (Math.max(0, S.soft) * 0.5 * along) / Math.sqrt(S.tight)
+  const veil = !ring && zone > 0 ? veilOf({ zone, along, lag: S.curve * along, center, sideways, far }) : null
   /** The band's front has left the screen from here on: nothing of the old page is left. */
-  const gone = ((ring ? reach : 1 + S.curve + zone / along) - travel.start) / (travel.end - travel.start)
+  const feather = Math.min(0.18, zone / along)
+  const gone = ((ring ? reach / (1 - feather) : 1 + S.curve + zone / along) - travel.start) / (travel.end - travel.start)
 
   canvas.width = Math.round(W * dpr)
   canvas.height = Math.round(H * dpr)
@@ -1213,6 +1217,7 @@ export function sweepPage({ at: point, keep, under = keep, span, above, tune, wo
   gl.uniform1f(at.uCenter, center)
   gl.uniform1f(at.uFrom, FROM.indexOf(from))
   gl.uniform2f(at.uOrigin, point.x * dpr, point.y * dpr)
+  gl.uniform1f(at.uRingAspect, ringAspect)
   gl.uniform1f(at.uEdge, S.edge * dpr)
   gl.uniform1f(at.uTones, S.tones)
   gl.uniform1f(at.uWake, S.wake * dpr)
@@ -1338,6 +1343,28 @@ export function sweepPage({ at: point, keep, under = keep, span, above, tune, wo
         }
         /** The same, as a dissolve: the veil lies over the layer and travels with the band. */
         const fade = (pseudoElement: string, dx = 0, dy = 0) => {
+          if (ring && feather && CSS.supports('mask-composite', 'exclude')) {
+            // Subtract an expanding feathered ellipse from an opaque mask. Its midpoint
+            // follows the same radius as the WebGL crest, anchored at the pressed button.
+            const x = point.x - dx, y = point.y - dy
+            const ry = travel.end * H * (1 + feather), rx = ry * ringAspect
+            const inner = 100 * (1 - feather) / (1 + feather)
+            const mask = `linear-gradient(black, black), radial-gradient(ellipse closest-side, black ${inner}%, transparent 100%)`
+            try {
+              const animation = root.animate({
+                maskImage: [mask, mask],
+                maskComposite: ['exclude', 'exclude'],
+                maskRepeat: ['no-repeat', 'no-repeat'],
+                maskSize: ['100% 100%, 0px 0px', `100% 100%, ${2 * rx}px ${2 * ry}px`],
+                maskPosition: [`0px 0px, ${x}px ${y}px`, `0px 0px, ${x - rx}px ${y - ry}px`],
+              }, { duration: 1000, fill: 'both', easing: 'linear', pseudoElement })
+              animation.pause()
+              clips.push(animation)
+              return true
+            } catch {
+              return false
+            }
+          }
           if (!veil) return false
           try {
             // Where the veil's first row is along the travel (CSS px from the side the band leaves), and from that, where its corner is.

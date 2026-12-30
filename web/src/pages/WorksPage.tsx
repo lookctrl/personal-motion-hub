@@ -1,3 +1,4 @@
+import { useActionDialog } from "../components/ActionDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
@@ -124,6 +125,7 @@ export function WorksPage() {
   const [dragOver, setDragOver] = useState(false);
   const [detail, setDetail] = useState<Work | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const { confirmAction } = useActionDialog();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const detailOriginRef = useRef<HTMLElement | null>(null);
@@ -232,7 +234,13 @@ export function WorksPage() {
 
   const removeWork = async () => {
     if (!detail) return;
-    if (!window.confirm(`确定要移除作品“${detail.title}”吗？受管存储中的成片、代理与封面也会清理。`)) return;
+    const confirmed = await confirmAction({
+      title: "移除作品？",
+      description: `将从作品集移除“${detail.title}”，同时删除平台保存的成片、代理文件和封面。`,
+      action: "移除作品",
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await api.works.delete(detail.id);
       setDetail(null);

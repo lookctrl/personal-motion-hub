@@ -96,11 +96,11 @@ export function LibrarySearch({
     panel.style.transform = "translateY(-12px) scale(0.98)";
     sections.forEach((section) => {
       section.style.opacity = "0";
-      section.style.transform = "translateY(6px)";
+      section.style.transform = "scale(0.98)";
     });
     chips.forEach((chip) => {
       chip.style.opacity = "0";
-      chip.style.transform = "translateY(8px) scale(0.96)";
+      chip.style.transform = "scale(0.96)";
     });
 
     const timeline = createTimeline();
@@ -115,7 +115,7 @@ export function LibrarySearch({
       0,
     );
     if (sections.length) {
-      timeline.add(sections, { opacity: [0, 1], y: [6, 0], delay: stagger(36), duration: 220, ease: "outCubic" }, 45);
+      timeline.add(sections, { opacity: [0, 1], scale: [0.98, 1], delay: stagger(36), duration: 220, ease: "outCubic" }, 45);
     }
     if (chips.length) {
       const step = Math.min(24, 320 / Math.max(1, chips.length - 1));
@@ -123,7 +123,6 @@ export function LibrarySearch({
         chips,
         {
           opacity: [0, 1],
-          y: [8, 0],
           scale: [0.96, 1],
           delay: stagger(step),
           duration: 220,

@@ -86,8 +86,13 @@ def probe_video(path: str | Path) -> dict[str, Any]:
     height = int(video.get("height") or 0) if video else 0
     gcd = math.gcd(width, height) if width and height else 0
     aspect = f"{width // gcd}:{height // gcd}" if gcd else ""
+    try:
+        video_duration = float(video["duration"]) if video else None
+    except (KeyError, ValueError, TypeError):
+        video_duration = None
     return {
         "duration": round(duration, 3) if duration is not None else None,
+        "video_duration": round(video_duration, 3) if video_duration is not None and math.isfinite(video_duration) else None,
         "width": width or None,
         "height": height or None,
         "fps": round(fps, 3) if fps else None,

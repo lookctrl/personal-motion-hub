@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -134,6 +135,31 @@ def main() -> int:
 
     p = sub.add_parser("sound-show", help="Show one sound effect with license, author and source")
     p.add_argument("sound_id")
+
+    sub.add_parser("studio-catalog", help="Show the archived Studio catalog")
+    sub.add_parser("studio-list", help="List HyperFrames projects")
+    sub.add_parser("studio-legacy", help="List archived Studio projects")
+    p = sub.add_parser("studio-convert", help="Copy an archived project into a new workspace")
+    p.add_argument("project_id")
+    p = sub.add_parser("studio-create", help="Create a HyperFrames workspace without starting an Agent")
+    p.add_argument("--prompt", required=True)
+    p.add_argument("--title", default="")
+    p.add_argument("--width", type=int, default=1920)
+    p.add_argument("--height", type=int, default=1080)
+    p.add_argument("--duration", type=float, default=10)
+    ref = p.add_mutually_exclusive_group()
+    ref.add_argument("--video-id", type=int)
+    ref.add_argument("--reference-url")
+    for action, description in [
+        ("show", "Read project details"),
+        ("render", "Render the current HyperFrames revision"),
+        ("render-status", "Show the latest render"),
+        ("delete", "Delete a HyperFrames project and its files"),
+    ]:
+        p = sub.add_parser("studio-" + action, help=description)
+        p.add_argument("project_id")
+        if action == "render":
+            p.add_argument("--wait", action="store_true", help="Poll until the render succeeds or fails")
 
     p = sub.add_parser("reference-search", help="Search collected reference videos by metadata, tags and notes")
     p.add_argument("query", nargs="?", default="")
@@ -346,6 +372,38 @@ def main() -> int:
         emit(data)
     elif args.command == "sound-show":
         emit(request("GET", f"/api/sounds/{urllib.parse.quote(args.sound_id, safe=':')}"))
+    elif args.command == "studio-catalog":
+        emit(request("GET", "/api/studio/catalog"))
+    elif args.command == "studio-legacy":
+        emit(request("GET", "/api/studio/legacy/projects"))
+    elif args.command == "studio-convert":
+        emit(request("POST", "/api/workspaces/convert/" + urllib.parse.quote(args.project_id,safe=""), body={}))
+    elif args.command == "studio-list":
+        emit(request("GET", "/api/workspaces"))
+    elif args.command == "studio-create":
+        emit(request("POST", "/api/workspaces", body={
+            "title": args.title or args.prompt[:32], "prompt": args.prompt, "width": args.width,
+            "height": args.height, "durationSeconds": args.duration,
+            "reference": {"videoId": args.video_id, "url": args.reference_url or ""},
+        }))
+    elif args.command == "studio-show":
+        emit(request("GET", f"/api/workspaces/{urllib.parse.quote(args.project_id, safe='')}"))
+    elif args.command == "studio-render":
+        project_id = urllib.parse.quote(args.project_id, safe="")
+        job = request("POST", f"/api/workspaces/{project_id}/render", body={})
+        while args.wait and job.get("status") in {"queued", "running"}:
+            time.sleep(1)
+            job = request("GET", f"/api/workspaces/{project_id}/render")
+        emit(job)
+    elif args.command == "studio-render-status":
+        emit(
+            request(
+                "GET",
+                f"/api/workspaces/{urllib.parse.quote(args.project_id, safe='')}/render",
+            )
+        )
+    elif args.command == "studio-delete":
+        emit(request("DELETE", f"/api/workspaces/{urllib.parse.quote(args.project_id, safe='')}"))
     elif args.command == "reference-search":
         emit(
             request(

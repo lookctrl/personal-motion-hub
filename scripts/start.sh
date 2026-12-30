@@ -10,9 +10,15 @@ if [[ ! -x .venv/bin/python ]]; then
   uv pip install --python .venv/bin/python -r requirements.txt
 fi
 
-if [[ ! -f web/dist/index.html ]]; then
-  command -v pnpm >/dev/null 2>&1 || { echo "缺少 pnpm，请先安装 Node.js 与 pnpm。"; exit 1; }
-  (cd web && pnpm install && pnpm build)
+./scripts/build-web.sh
+
+if [[ ! -x hf-worker/node_modules/.bin/hyperframes || ! -f hf-worker/node_modules/@hyperframes/player/dist/hyperframes-player.js ]]; then
+  (cd hf-worker && npm ci --no-audit --no-fund)
 fi
 
-exec .venv/bin/uvicorn backend.app:app --host "${PMH_HOST:-127.0.0.1}" --port "${PMH_PORT:-4780}"
+if [[ ! -f renderer/node_modules/@remotion/cli/remotion-cli.js ]]; then
+  command -v npm >/dev/null 2>&1 || { echo "缺少 npm，请先安装 Node.js。"; exit 1; }
+  (cd renderer && npm install --ignore-scripts --no-audit --no-fund)
+fi
+
+exec ./scripts/preview.sh

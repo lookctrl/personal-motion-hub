@@ -1,8 +1,9 @@
+import { useActionDialog } from "../components/ActionDialog";
+import {AnimatedSelect} from "../components/AnimatedSelect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   CheckCircle2,
-  ChevronDown,
   Clock3,
   Download,
   ExternalLink,
@@ -17,6 +18,7 @@ import {
   Save,
   Search,
   Settings2,
+  Sparkles,
   Trash2,
   X,
   XCircle,
@@ -48,6 +50,14 @@ function statusLabel(status: string): string {
   if (status === "success") return "已完成";
   if (status === "failed") return "失败";
   return status;
+}
+
+function formatCutTimestamp(seconds: number): string {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value < 60) return `${value.toFixed(2)}s`;
+  const minutes = Math.floor(value / 60);
+  const remainder = value - minutes * 60;
+  return `${minutes}:${remainder.toFixed(2).padStart(5, "0")}`;
 }
 
 function JobIcon({ status }: { status: string }) {
@@ -127,12 +137,14 @@ export function CollectedPage() {
   const [editNotes, setEditNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [framesBusy, setFramesBusy] = useState(false);
+  const [analysisBusy, setAnalysisBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<DownloaderSettings | null>(null);
   const [cookieMode, setCookieMode] = useState("none");
   const [browser, setBrowser] = useState("chrome");
   const [cookieText, setCookieText] = useState("");
   const [settingsSaving, setSettingsSaving] = useState(false);
+  const { confirmAction } = useActionDialog();
   const { toast } = useToast();
   const previousJobStatus = useRef<Record<string, string>>({});
   const detailOriginRef = useRef<HTMLElement | null>(null);
@@ -306,9 +318,34 @@ export function CollectedPage() {
     }
   };
 
+  const analyzeVideo = async () => {
+    if (!detail || analysisBusy) return;
+    setAnalysisBusy(true);
+    try {
+      const analyzed = await api.collected.analyze(detail.id);
+      setDetail(analyzed);
+      setEditTags((analyzed.tags || []).join("，"));
+      setItems((current) =>
+        current.map((item) => (item.id === analyzed.id ? { ...item, ...analyzed } : item)),
+      );
+      toast("参考风格分析完成", "success");
+      notifyDataChanged();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "参考视频分析失败", "error");
+    } finally {
+      setAnalysisBusy(false);
+    }
+  };
+
   const removeVideo = async () => {
     if (!detail) return;
-    if (!window.confirm(`确定要从收集库移除“${detail.title}”吗？本地文件也会一起清理。`)) return;
+    const confirmed = await confirmAction({
+      title: "移除视频？",
+      description: `“${detail.title}”将从优秀视频集移除，同时删除本地视频和相关文件。`,
+      action: "移除视频",
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await api.collected.delete(detail.id);
       setDetail(null);
@@ -471,6 +508,7 @@ export function CollectedPage() {
                   value={editTitle}
                   onChange={(event) => setEditTitle(event.target.value)}
                   aria-label="视频标题"
+                  title={editTitle}
                 />
                 <div className="detail-badges">
                   <span className="source-badge source-shotcraft">{detail.platformLabel}</span>
@@ -516,6 +554,44 @@ export function CollectedPage() {
               <div><span>文件大小</span><strong>{formatBytes(detail.filesize)}</strong></div>
             </div>
 
+            {detail.analysis && Object.keys(detail.analysis).length > 0 ? (
+              <section className="detail-block collected-analysis" data-detail-item>
+                <h4>抽象风格分析</h4>
+                <p>{detail.analysis.visualStyle || "已生成分析"}</p>
+                {detail.analysis.palette?.length ? (
+                  <div className="analysis-palette">
+                    {detail.analysis.palette.map((color) => (
+                      <span key={color} style={{ background: color }} title={color} />
+                    ))}
+                  </div>
+                ) : null}
+                <div className="analysis-cutline">
+                  <span>镜头切点</span>
+                  {detail.analysis.cutTimestamps?.length ? (
+                    <div>
+                      {detail.analysis.cutTimestamps.map((timestamp) => (
+                        <code key={timestamp}>{formatCutTimestamp(timestamp)}</code>
+                      ))}
+                    </div>
+                  ) : (
+                    <em>未检测到明显切点</em>
+                  )}
+                </div>
+                <div className="analysis-grid">
+                  <div><span>镜头数</span><strong>{detail.analysis.shotCount ?? "—"}</strong></div>
+                  <div><span>节奏</span><strong>{detail.analysis.pacing || "—"}</strong></div>
+                  <div><span>字体层级</span><strong>{detail.analysis.typography || "—"}</strong></div>
+                  <div><span>转场</span><strong>{detail.analysis.transitions || "—"}</strong></div>
+                  <div><span>分析源</span><strong>{detail.analysis.source === "vlm" ? detail.analysis.model || "VLM" : "本机图像分析"}</strong></div>
+                </div>
+                {detail.analysis.safeTransferNotes?.length ? (
+                  <ul className="analysis-notes">
+                    {detail.analysis.safeTransferNotes.map((note) => <li key={note}>{note}</li>)}
+                  </ul>
+                ) : null}
+              </section>
+            ) : null}
+
             <section className="detail-block">
               <h4>标签</h4>
               <input className="text-input" value={editTags} onChange={(event) => setEditTags(event.target.value)} placeholder="开场，大字，电影感" />
@@ -531,6 +607,10 @@ export function CollectedPage() {
               <button className="btn secondary" type="button" onClick={() => void generateFrames()} disabled={framesBusy}>
                 {framesBusy ? <LoaderCircle className="spin" size={15} /> : <ImageIcon size={15} />}
                 {detail.frames && detail.frames.length > 0 ? `补充参考帧（现有 ${detail.frames.length} 张）` : "生成 6 张参考帧"}
+              </button>
+              <button className="btn secondary" type="button" onClick={() => void analyzeVideo()} disabled={analysisBusy}>
+                {analysisBusy ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
+                分析参考风格
               </button>
             </div>
 
@@ -567,17 +647,8 @@ export function CollectedPage() {
             <span><strong>读取本机浏览器 Cookie</strong><small>读取本机已登录会话</small></span>
           </label>
           {cookieMode === "browser" ? (
-            <div className="select-wrap full">
-              <select value={browser} onChange={(event) => setBrowser(event.target.value)}>
-                <option value="chrome">Google Chrome</option>
-                <option value="safari">Safari</option>
-                <option value="edge">Microsoft Edge</option>
-                <option value="firefox">Firefox</option>
-                <option value="brave">Brave</option>
-                <option value="chromium">Chromium</option>
-              </select>
-              <ChevronDown size={14} />
-            </div>
+            <AnimatedSelect label="浏览器" value={browser} onChange={setBrowser}
+              options={["Google Chrome","Safari","Microsoft Edge","Firefox","Brave","Chromium"].map((label,i)=>({label,value:["chrome","safari","edge","firefox","brave","chromium"][i]}))}/>
           ) : null}
           <p className="settings-note">仅用于本机公开内容下载。</p>
           <div className="modal-actions">

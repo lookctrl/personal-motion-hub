@@ -1,0 +1,10 @@
+{
+  "name": "pmh-hf-worker",
+  "private": true,
+  "type": "module",
+  "description": "Local HyperFrames sidecar runtime for Personal Motion Hub",
+  "dependencies": {
+    "@hyperframes/player": "0.10.79",
+    "hyperframes": "0.10.79"
+  }
+}
