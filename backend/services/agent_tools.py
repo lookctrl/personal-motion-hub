@@ -83,7 +83,7 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "search_bgm",
-        "description": "检索正式背景音乐库。",
+        "description": "检索工作台背景音乐，返回 analysisStatus 与 analysisSummary。库内曲目均可直接用于项目；已有信号分析时优先复用，使用后登记素材 ID。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -263,7 +263,7 @@ def execute_agent_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "search_bgm":
         result = list_background_music(
             str(arguments.get("query") or ""),
-            include_pending=False,
+            include_pending=True,
             limit=min(30, max(1, int(arguments.get("limit") or 15))),
         )
         return {

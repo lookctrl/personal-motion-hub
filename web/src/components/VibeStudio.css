@@ -1,0 +1,411 @@
+.v8-shell {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  min-height: 0;
+  flex: 1;
+  background: var(--surface);
+  color: var(--ink);
+  line-height: 1.55;
+}
+.v8-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  gap: 10px;
+}
+.v8-shell .category-pills > button {
+  padding-inline: 12px;
+}
+.v8-shell .motion-select {
+  width: auto;
+  flex: none;
+}
+.v8-shell .motion-select-trigger {
+  height: 30px;
+  padding: 4px 9px;
+  font-size: 12px;
+  gap: 7px;
+}
+.v8-scroll {
+  padding: 16px 18px 28px;
+  scrollbar-width: thin;
+}
+.v8-stack,
+.v8-info,
+.v8-claim {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+}
+.v8-stack :is(p, h3) {
+  margin: 0;
+}
+.v8-stack a,
+.v8-link {
+  color: var(--blue);
+  font-size: 12px;
+}
+.v8-stack button:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: -2px;
+}
+.v8-info,
+.v8-warning {
+  border-radius: 12px;
+  background: var(--surface-2);
+  padding: 13px 14px;
+  gap: 7px;
+}
+.v8-warning {
+  color: var(--orange-strong);
+  background: var(--orange-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.v8-warning button,
+.v8-info .btn {
+  flex: none;
+  justify-self: start;
+}
+.v8-claim {
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  gap: 5px;
+}
+.v8-info .ws-line small {
+  flex: none;
+}
+.v8-stack .ws-line {
+  flex-wrap: wrap;
+}
+.v8-pairs,
+.v8-frames {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.v8-frames {
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+}
+.v8-frames img,
+.v8-info :is(img, video) {
+  display: block;
+  width: 100%;
+  border-radius: 8px;
+  max-height: 42dvh;
+  object-fit: contain;
+  background: var(--surface-3);
+}
+.v8-pairs .ws-line {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 5px;
+}
+.v8-drop {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: 75px minmax(0, 1fr) auto;
+}
+.v8-stack .v8-link,
+.v8-finding,
+.v8-shots button,
+.v8-options .ws-bar button {
+  text-align: left;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  padding: 5px 2px;
+}
+.v8-stack .v8-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.v8-link:hover,
+.v8-stack a:hover {
+  text-decoration: underline;
+}
+.v8-shell time {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.v8-player-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 8px;
+}
+.v8-player-row.comparing {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.v8-player {
+  position: relative;
+  width: 100%;
+  max-height: 42dvh;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #121316;
+}
+.v8-player.phone {
+  max-width: 390px;
+}
+.v8-player iframe {
+  border: 0;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.v8-buffer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  position: absolute;
+  inset: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  background: var(--surface-3);
+}
+.v8-options .ws-bar {
+  gap: 3px;
+}
+.v8-options .ws-bar button {
+  padding: 5px 9px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  border-radius: 8px;
+}
+.v8-options .ws-bar button[aria-pressed="true"] {
+  color: var(--orange-strong);
+  background: var(--orange-soft);
+}
+.v8-options .ws-bar .v8-play {
+  background: var(--ink);
+  color: var(--surface);
+  padding-inline: 13px;
+  font-weight: 560;
+}
+.v8-track {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  isolation: isolate;
+}
+.v8-track div {
+  height: 9px;
+  position: relative;
+  background: var(--surface-3);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.v8-track i,
+.v8-track b,
+.v8-track em {
+  position: absolute;
+  inset-block: 0;
+}
+.v8-track i {
+  box-shadow: inset -1.5px 0 var(--surface);
+  opacity: 0.65;
+}
+.v8-track i[data-active="true"] {
+  opacity: 1;
+}
+.v8-track b,
+.v8-track em {
+  width: 2px;
+}
+.v8-track em {
+  background: var(--ink);
+  pointer-events: none;
+}
+.v8-track div:first-child i,
+.v8-legend span:nth-child(1)::before {
+  background: var(--blue);
+}
+.v8-track div:nth-child(2) i,
+.v8-legend span:nth-child(2)::before {
+  background: var(--green);
+}
+.v8-track div:nth-child(3) i,
+.v8-legend span:nth-child(3)::before {
+  background: var(--yellow);
+}
+.v8-track div:nth-child(3) b {
+  background: var(--ink-2);
+  width: 1px;
+  opacity: 0.45;
+}
+.v8-track div:nth-child(3) b.accent {
+  width: 3px;
+  opacity: 1;
+}
+.v8-track div:nth-child(4) b,
+.v8-legend span:nth-child(4)::before {
+  background: var(--orange);
+  width: 4px;
+}
+.ws .v8-track input[type="range"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  margin: 0;
+  padding: 0;
+  cursor: crosshair;
+}
+.v8-track:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 4px;
+}
+.v8-legend {
+  display: flex;
+  gap: 13px;
+  flex-wrap: wrap;
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+.v8-music {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.v8-music button {
+  background: var(--surface-2);
+  border: 0;
+  border-radius: 7px;
+  color: var(--ink-2);
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.v8-music button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--yellow-soft);
+}
+.v8-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  margin-right: 4px;
+}
+.v8-finding,
+.v8-shots button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px;
+  border-radius: 9px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.v8-shots button span,
+.v8-finding span {
+  flex: 1;
+  min-width: 0;
+}
+.v8-shots button > small {
+  flex: none;
+}
+.v8-shots button:hover,
+.v8-finding:hover {
+  background: var(--surface-hover);
+}
+.v8-shots button[aria-pressed="true"] {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.v8-finding {
+  background: var(--surface-2);
+}
+.v8-finding.stop {
+  color: var(--red);
+  background: var(--red-soft);
+}
+.v8-source {
+  padding-top: 6px;
+}
+.v8-study {
+  border: 0;
+  border-radius: 11px;
+  display: block;
+  position: relative;
+  overflow: hidden;
+  padding: 0;
+  width: 100%;
+}
+.v8-study canvas {
+  display: block;
+  width: 100%;
+}
+.v8-study > span {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  border-radius: 22px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--surface);
+}
+.chat-preview:has(.v8-shell) .chat-tabs {
+  scrollbar-width: none;
+}
+@container (max-width:405px) {
+  .v8-scroll {
+    padding: 10px 12px 22px;
+  }
+  .v8-top {
+    gap: 5px;
+    padding: 8px;
+    flex-wrap: wrap;
+  }
+  .v8-shell .category-pills > button {
+    padding-inline: 8px;
+  }
+  .v8-shots button {
+    padding: 8px 6px;
+    gap: 7px;
+  }
+  .v8-player-row.comparing {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 850px) {
+  .chat-split.open:has(.v8-shell) {
+    overflow: hidden;
+  }
+  .chat-split.open:has(.v8-shell) .chat-column {
+    min-height: 0;
+    overflow: auto;
+  }
+  .chat-split.open .chat-preview:has(.v8-shell) {
+    height: 56%;
+    min-height: 195px;
+  }
+  .codex-editor.wide .chat-split.open .chat-preview:has(.v8-shell) {
+    height: 100dvh;
+  }
+  .v8-player {
+    max-height: 31dvh;
+  }
+  .v8-shell .ws-line .btn {
+    max-width: 100%;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .v8-stack {
+    animation: studio-enter 0.22s ease-out;
+  }
+}

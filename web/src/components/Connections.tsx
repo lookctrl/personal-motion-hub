@@ -85,7 +85,7 @@ export function Connections({
               可执行文件
               <input
                 value={edit.command}
-                placeholder="留空自动查找 codex 或 tcodex"
+                placeholder="留空自动查找 codex"
                 onChange={(e) => setEdit({ ...edit, command: e.target.value })}
               />
             </label>

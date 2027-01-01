@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import shutil
 import signal
 import subprocess
 import threading
@@ -23,8 +22,8 @@ from .base import (
     ProviderModel,
     ProviderTurnResult,
 )
+from .codex import discover_models, find_codex_executable
 from .schema import CREATIVE_PLAN_SCHEMA
-from .tcodex import discover_models
 
 
 CLIENT_NAME = "personal-motion-hub"
@@ -69,28 +68,13 @@ DEFAULT_DISABLE_FEATURES: tuple[str, ...] = (
     "apply_patch_streaming_events",
 )
 
-DEFAULT_EXECUTABLES: tuple[str, ...] = (
-    "/Applications/TCodex.app/Contents/MacOS/tcodex",
-    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-)
-
 SANDBOX_MODES = {"read-only", "workspace-write", "danger-full-access"}
 APPROVAL_POLICIES = {"never", "on-request", "untrusted"}
 
 
 def resolve_executable(configured: str = "") -> Path | None:
     candidate = configured.strip() or os.environ.get("PMH_CODEX_APP_SERVER_BIN", "").strip()
-    if candidate:
-        path = Path(candidate).expanduser()
-        return path if path.is_file() else None
-    for name in ("tcodex", "codex"):
-        discovered = shutil.which(name)
-        if discovered:
-            return Path(discovered)
-    for path in DEFAULT_EXECUTABLES:
-        if Path(path).is_file():
-            return Path(path)
-    return None
+    return find_codex_executable(candidate)
 
 
 def default_home() -> Path:
@@ -475,14 +459,10 @@ class CodexAppServerProvider(CreativeAgentProvider):
             configured_default = ""
         discovered: tuple[ProviderModel, ...] = ()
         if not configured_models and self.config.get("autoDiscoverModels", True):
-            # Model catalogs and login live in the user's TCodex home, not in the
-            # isolated CODEX_HOME used for the agent run.
+            # Read the user's catalog even when the run uses an isolated home.
             discovered = discover_models(
                 {
-                    "home": str(
-                        self.config.get("modelHome")
-                        or os.environ.get("PMH_TCODEX_HOME", "~/.tcodex")
-                    ),
+                    "home": self.config.get("modelHome"),
                     "autoDiscoverModels": True,
                     "defaultModel": configured_default,
                     "models": [],
@@ -561,7 +541,7 @@ class CodexAppServerProvider(CreativeAgentProvider):
             detail=(
                 f"{self.executable} · app-server · {'隔离 CODEX_HOME' if self.isolated_home else '用户 CODEX_HOME'}"
                 if available
-                else "未找到 Codex CLI（tcodex 或 codex）"
+                else "未找到 Codex CLI"
             ),
             models=models_tuple,
             capabilities=ProviderCapabilities(
@@ -576,7 +556,7 @@ class CodexAppServerProvider(CreativeAgentProvider):
     # ------------------------------------------------------------------ setup
     def _command(self) -> list[str]:
         if not self.executable:
-            raise RuntimeError("未找到 Codex CLI（tcodex 或 codex）")
+            raise RuntimeError("未找到 Codex CLI")
         command = [str(self.executable), *self.extra_args, "app-server", "--stdio"]
         for feature in self.disable_features:
             command.extend(["--disable", feature])

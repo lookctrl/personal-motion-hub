@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from ..config import DB_PATH
 from ..db import db, get_setting, set_setting
 
 
@@ -25,24 +27,65 @@ def _environment_vlm_models() -> list[str]:
     return list(dict.fromkeys(values))
 
 
+@lru_cache(maxsize=1)
+def codex_cli_name() -> str:
+    """Keep the installed CLI identifier separate from the Codex display name."""
+    if DB_PATH.is_file():
+        with db() as conn:
+            providers = get_setting(conn, PROVIDERS_KEY, [])
+        for item in providers if isinstance(providers, list) else ():
+            if not isinstance(item, dict) or not item.get("builtin"):
+                continue
+            name = str(item.get("kind") or "")
+            if name == item.get("id") and re.fullmatch(r"[a-z0-9_-]*codex", name):
+                return name
+
+    # A new Hub database can still have an existing local model catalog.
+    clients = [
+        folder.name[1:] for folder in Path.home().glob(".*codex")
+        if re.fullmatch(r"\.[a-z0-9_-]+codex", folder.name)
+        and (folder / "tcli" / "models.json").is_file()
+    ]
+    return clients[0] if len(clients) == 1 else "codex"
+
+
+def codex_setting(key: str) -> str:
+    for name in dict.fromkeys((codex_cli_name(), "codex")):
+        value = os.environ.get(f"PMH_{name.upper()}_{key}", "").strip()
+        if value:
+            return value
+    return ""
+
+
+def default_codex_home(command: str = "") -> str:
+    name = Path(command).name.lower().removesuffix(".exe")
+    client = "codex" if name == "codex" else codex_cli_name()
+    return codex_setting("HOME") or os.environ.get("CODEX_HOME", "").strip() or f"~/.{client}"
+
+
+def codex_home_path(config: dict[str, Any]) -> Path:
+    home = str(config.get("home") or "").strip() or default_codex_home(config.get("command") or "")
+    return Path(home).expanduser()
+
+
 def default_provider_configs() -> list[dict[str, Any]]:
-    tcodex_home = os.environ.get("PMH_TCODEX_HOME", "~/.tcodex")
+    cli_name = codex_cli_name()
     return [
         {
-            "id": "tcodex",
-            "kind": "tcodex",
-            "label": "TCodex CLI",
+            "id": cli_name,
+            "kind": cli_name,
+            "label": "Codex CLI",
             "enabled": True,
             "builtin": True,
             "config": {
-                "command": os.environ.get("PMH_TCODEX_BIN", "").strip(),
-                "home": tcodex_home,
+                "command": codex_setting("BIN"),
+                "home": default_codex_home(),
                 "autoDiscoverModels": True,
                 "models": [],
                 "defaultModel": "",
                 "extraModels": [
                     item.strip()
-                    for item in os.environ.get("PMH_TCODEX_MODELS", "").split(",")
+                    for item in codex_setting("MODELS").split(",")
                     if item.strip()
                 ],
             },
@@ -112,10 +155,10 @@ def _normalise_config(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
         models.insert(0, default_model)
     if not default_model and models:
         default_model = models[0]
-    if kind == "tcodex":
+    if kind in {"codex", codex_cli_name()}:
         return {
             "command": str(payload.get("command") or "").strip(),
-            "home": str(payload.get("home") or "~/.tcodex").strip(),
+            "home": str(payload.get("home") or "").strip() or default_codex_home(),
             "autoDiscoverModels": bool(payload.get("autoDiscoverModels", True)),
             "models": models,
             "defaultModel": default_model,
@@ -208,6 +251,7 @@ def load_provider_configs() -> list[dict[str, Any]]:
         return default_provider_configs()
 
     defaults = {item["id"]: item for item in default_provider_configs()}
+    cli_name = codex_cli_name()
     items: list[dict[str, Any]] = []
     found: set[str] = set()
     for item in stored:
@@ -216,7 +260,7 @@ def load_provider_configs() -> list[dict[str, Any]]:
         provider_id = str(item.get("id") or "").strip()
         kind = str(item.get("kind") or "").strip()
         if not provider_id or kind not in {
-            "tcodex",
+            cli_name,
             "openai-compatible",
             "generic-cli",
             "codex-app-server",
@@ -242,7 +286,7 @@ def load_provider_configs() -> list[dict[str, Any]]:
     return sorted(
         items,
         key=lambda item: (
-            {"tcodex": 0, "openai-compatible": 1}.get(item["id"], 2),
+            {cli_name: 0, "openai-compatible": 1}.get(item["id"], 2),
             item["label"],
         ),
     )
@@ -409,7 +453,3 @@ def save_agent_defaults(payload: dict[str, Any]) -> dict[str, Any]:
     with db() as conn:
         set_setting(conn, DEFAULTS_KEY, value)
     return value
-
-
-def tcodex_home_path(config: dict[str, Any]) -> Path:
-    return Path(str(config.get("home") or "~/.tcodex")).expanduser()

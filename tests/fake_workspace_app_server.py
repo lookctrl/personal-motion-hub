@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 
 
 def main() -> int:
@@ -34,13 +35,14 @@ def main() -> int:
         sys.stdout.flush()
 
     def complete(status: str, error: object = None) -> None:
+        timing = {"durationMs": 4_497_309, "completedAt": 1_798_655_859} if mode == "timed" else {}
         send(
             {
                 "jsonrpc": "2.0",
                 "method": "turn/completed",
                 "params": {
                     "threadId": current_thread,
-                    "turn": {"id": active_turn_id, "status": status, "error": error},
+                    "turn": {"id": active_turn_id, "status": status, "error": error, **timing},
                 },
             }
         )
@@ -109,11 +111,12 @@ def main() -> int:
             send({"jsonrpc": "2.0", "id": message["id"], "result": {"userAgent": "fake-workspace/0.1"}})
             continue
         if method == "thread/start":
+            thread_id = f"fresh-{os.getpid()}" if mode.startswith("disconnect") else "thread-ws-1"
             send(
                 {
                     "jsonrpc": "2.0",
                     "id": message["id"],
-                    "result": {"thread": {"id": "thread-ws-1", "ephemeral": False},"model":"fake-model"},
+                    "result": {"thread": {"id": thread_id, "ephemeral": False},"model":"fake-model"},
                 }
             )
             continue
@@ -176,6 +179,23 @@ def main() -> int:
                 with open(os.path.join("notes", "cancel-draft.md"), "w", encoding="utf-8") as handle:
                     handle.write("draft\n")
                 waiting_interrupt = True
+            elif mode.startswith("disconnect") and (
+                mode == "disconnect" or not os.path.exists("notes/partial.md")
+            ):
+                if mode == "disconnect-once":
+                    with open("notes/partial.md", "w", encoding="utf-8") as handle:
+                        handle.write("已保存的分镜")
+                reason = "stream disconnected before completion: stream closed before response.completed"
+                for attempt in range(1, 6):
+                    time.sleep(float(os.environ.get("PMH_FAKE_RETRY_DELAY", "0")))
+                    send({"method": "error", "params": {"willRetry": True,
+                          "threadId": current_thread, "turnId": active_turn_id, "error": {
+                              "message": f"Reconnecting... {attempt}/5",
+                              "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}},
+                              "additionalDetails": reason}}})
+                error = {"message": reason, "codexErrorInfo": "other", "additionalDetails": None}
+                send({"method": "error", "params": {"willRetry": False, "error": error}})
+                complete("failed", error)
             elif mode == "fail":
                 complete("failed", {"message": "boom"})
             else:

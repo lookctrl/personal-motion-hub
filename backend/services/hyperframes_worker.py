@@ -63,7 +63,7 @@ def _desired_projects_root() -> str:
 
 
 def _sidecar_matches(health: dict[str, Any], desired_root: str) -> bool:
-    if health.get("service") == "pmh-hf-sidecar" and health.get("protocol") != 5:
+    if health.get("service") == "pmh-hf-sidecar" and health.get("protocol") != 6:
         return False
     if not desired_root:
         return True
@@ -173,8 +173,8 @@ def lint(project_dir: str | Path) -> dict[str, Any]:
     return _post("/lint", {"dir": str(Path(project_dir).resolve())}, timeout=180)
 
 
-def check(project_dir: str | Path) -> dict[str, Any]:
-    return _post("/check", {"dir": str(Path(project_dir).resolve())}, timeout=360)
+def check(project_dir: str | Path, *, at: list[float] | None = None, end: float | None = None) -> dict[str, Any]:
+    return _post("/check", {"dir": str(Path(project_dir).resolve()), "at": at, "end": end}, timeout=360)
 
 
 def snapshot(project_dir: str | Path, out_dir: str | Path, *, at: list[float] | None = None, frames: int | None = None) -> dict[str, Any]:

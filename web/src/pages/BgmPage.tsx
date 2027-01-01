@@ -1,6 +1,7 @@
 import { useActionDialog } from "../components/ActionDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AudioWaveform,
   FileAudio,
   Copy,
   Link2,
@@ -9,6 +10,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   Trash2,
@@ -54,6 +56,12 @@ function timecode(seconds: number) {
   return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
 }
 
+function analysisTime(seconds: number) {
+  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  const whole = Math.floor(safe);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
+
 function splitTags(value: string): string[] {
   return Array.from(
     new Set(
@@ -62,6 +70,123 @@ function splitTags(value: string): string[] {
         .map((item) => item.trim())
         .filter(Boolean),
     ),
+  );
+}
+
+function BgmAnalysisSection({
+  item,
+  busy,
+  onAnalyze,
+}: {
+  item: BackgroundMusic;
+  busy: boolean;
+  onAnalyze: () => void;
+}) {
+  const summary = item.analysisSummary;
+  const sections = summary?.sections || [];
+  const duration = summary?.durationSeconds || item.durationSeconds || 0;
+  const statusText = !summary
+    ? "尚未分析"
+    : item.analysisStatus === "ready"
+      ? "已保存，可供 Agent 复用"
+      : item.analysisStatus === "stale"
+        ? "音频已变化，需重新分析"
+        : "分析未完成";
+  return (
+    <section className="detail-block bgm-analysis-block" data-detail-item>
+      <div className="bgm-path-head">
+        <h4>
+          <AudioWaveform size={14} />
+          音乐分析
+        </h4>
+        <button
+          type="button"
+          className="btn tiny secondary"
+          onClick={onAnalyze}
+          disabled={busy}
+        >
+          {busy ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}
+          {busy ? "分析中…" : summary ? "重新分析" : "分析音乐"}
+        </button>
+      </div>
+      {summary ? (
+        <div className="bgm-analysis">
+          <p className="bgm-analysis-meta">
+            <span className={item.analysisStatus === "ready" ? "is-ready" : "is-stale"}>{statusText}</span>
+            <span>{item.analysisUpdatedAt ? formatDate(item.analysisUpdatedAt) : ""}</span>
+          </p>
+          <div className="bgm-analysis-facts">
+            <div>
+              <span>BPM</span>
+              <strong>{summary.bpm != null ? summary.bpm.toFixed(1) : "—"}</strong>
+            </div>
+            <div>
+              <span>拍号</span>
+              <strong>{summary.meter ? `${summary.meter}/4` : "—"}</strong>
+            </div>
+            <div>
+              <span>拍点 / 强拍</span>
+              <strong>{summary.beatCount} / {summary.downbeatCount}</strong>
+            </div>
+            <div>
+              <span>响度</span>
+              <strong>
+                {summary.loudness?.lufsIntegrated != null
+                  ? `${summary.loudness.lufsIntegrated.toFixed(1)} LUFS`
+                  : "—"}
+              </strong>
+            </div>
+            <div>
+              <span>削波</span>
+              <strong>{summary.clipping?.detected ? `${summary.clipping.count} 处` : "未检出"}</strong>
+            </div>
+            <div>
+              <span>内部停顿</span>
+              <strong>{summary.breakCount} 段</strong>
+            </div>
+          </div>
+          {sections.length > 0 ? (
+            <>
+              <div className="bgm-section-timeline" aria-label="段落时间条">
+                {sections.map((section, index) => {
+                  const start = Math.max(0, section.start);
+                  const end = Math.max(start, section.end);
+                  const left = duration > 0 ? (start / duration) * 100 : 0;
+                  const width = duration > 0 ? Math.max(1.5, ((end - start) / duration) * 100) : 0;
+                  return (
+                    <span
+                      key={`${section.label}-${section.start}-${index}`}
+                      className={`bgm-section-seg tone-${index % 4}`}
+                      style={{ left: `${left}%`, width: `${width}%` }}
+                      title={`${section.label} ${analysisTime(section.start)}–${analysisTime(section.end)}`}
+                    >
+                      {width >= 10 ? section.label : ""}
+                    </span>
+                  );
+                })}
+              </div>
+              <ol className="bgm-section-list">
+                {sections.map((section, index) => (
+                  <li key={`${section.label}-${section.start}-${index}`}>
+                    <span className={`bgm-section-dot tone-${index % 4}`} />
+                    <strong>{section.label || `段落 ${index + 1}`}</strong>
+                    <span>{analysisTime(section.start)} – {analysisTime(section.end)}</span>
+                    <em>{Math.max(0, section.end - section.start).toFixed(1)} 秒</em>
+                  </li>
+                ))}
+              </ol>
+            </>
+          ) : null}
+          <p className="bgm-analysis-foot">
+            信号分析 v{summary.analyzerVersion} · 仅保存节拍、段落与响度等可复现数据，不生成情绪结论。
+          </p>
+        </div>
+      ) : (
+        <p className="bgm-analysis-empty">
+          点击“分析音乐”在本机提取 BPM、拍点、强拍、段落、重音、内部停顿与响度。结果会覆盖保存到曲库，后续 Agent 使用这首音乐时直接复用。
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -173,6 +298,7 @@ export function BgmPage() {
   const [detailTags, setDetailTags] = useState("");
   const [detailNotes, setDetailNotes] = useState("");
   const [detailSaving, setDetailSaving] = useState(false);
+  const [analysisBusyId, setAnalysisBusyId] = useState("");
   const [playingId, setPlayingId] = useState("");
   const [track, setTrack] = useState("");
   const [progress, setProgress] = useState(0);
@@ -359,6 +485,25 @@ export function BgmPage() {
     setDetailArtist(item.artist);
     setDetailTags(item.tags.join("，"));
     setDetailNotes(item.notes);
+    setAnalysisBusyId("");
+  };
+
+  const analyzeDetail = async () => {
+    if (!detail || analysisBusyId) return;
+    const targetId = detail.id;
+    setAnalysisBusyId(targetId);
+    try {
+      const next = await api.bgm.analyze(targetId);
+      initialLibrary = undefined;
+      setDetail((current) => (current?.id === targetId ? next : current));
+      setItems((current) => current.map((item) => (item.id === next.id ? next : item)));
+      if (search) setRefreshTick((v) => v + 1);
+      toast("音乐分析已完成并保存", "success");
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "音乐分析失败", "error");
+    } finally {
+      setAnalysisBusyId((current) => (current === targetId ? "" : current));
+    }
   };
 
   const saveDetail = async () => {
@@ -758,6 +903,11 @@ export function BgmPage() {
                     <strong>{formatDate(detail.createdAt)}</strong>
                   </div>
                 </div>
+                <BgmAnalysisSection
+                  item={detail}
+                  busy={analysisBusyId === detail.id}
+                  onAnalyze={() => void analyzeDetail()}
+                />
                 <section className="detail-block" data-detail-item>
                   <div className="bgm-path-head">
                     <h4>本地路径</h4>

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from .base import CreativeAgentProvider
+from .codex import CodexProvider
 from .codex_app_server import CodexAppServerProvider
-from .config_store import load_provider_configs
+from .config_store import codex_cli_name, load_provider_configs
 from .generic_cli import GenericCLIProvider
 from .mock import MockCreativeProvider
 from .openai_api import OpenAICompatibleProvider
-from .tcodex import TCodexProvider
 
 
 def _build_providers() -> list[CreativeAgentProvider]:
@@ -25,8 +25,8 @@ def build_provider(item: dict) -> CreativeAgentProvider:
     provider_id = item["id"]
     label = item["label"]
     config = item.get("config") or {}
-    if kind == "tcodex":
-        return TCodexProvider(config)
+    if kind in {"codex", codex_cli_name()}:
+        return CodexProvider(config, provider_id=provider_id)
     if kind == "codex-app-server":
         return CodexAppServerProvider(
             provider_id=provider_id,

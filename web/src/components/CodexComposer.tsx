@@ -8,6 +8,7 @@ import type {
   ChatCatalog,
   ChatContext,
   ChatModel,
+  CreationCategory,
   VideoSpec,
   WorkspaceProject,
   WorkspaceSettings,
@@ -69,6 +70,7 @@ type Props = {
   project?: WorkspaceProject;
   stop?: () => void;
   videoSpec: VideoSpec;
+  autoDuration?: CreationCategory["autoDuration"];
   saveSpec: (next: VideoSpec) => void | Promise<void>;
   specLocked?: boolean;
   captureBusy?: boolean;
@@ -93,6 +95,7 @@ export function Composer({
   project: p,
   stop,
   videoSpec,
+  autoDuration,
   saveSpec,
   specLocked,
   captureBusy,
@@ -105,7 +108,7 @@ export function Composer({
   const { confirmAction } = useActionDialog();
   const { toast } = useToast();
   const { models, fallback, current, efforts, effort } = modelSelection(agent, d, catalog.models);
-  const specs = specLabel(videoSpec);
+  const specs = specLabel(videoSpec, autoDuration);
   const usage = contextUse(p?.events);
   const access = rights.find((r) => r.value === d.permission) || rights[0];
   const [dragging, setDragging] = useState(false);
@@ -158,6 +161,7 @@ export function Composer({
     }
   }, [d.message]);
   const addFiles = (list: FileList | File[]) => {
+    if (busy) return;
     const files = Array.from(list);
     if (
       files.some((f) => f.size > 64 * 1024 * 1024) ||
@@ -321,6 +325,7 @@ export function Composer({
             <VideoSpecMenu
               key={p?.currentRevision}
               value={videoSpec}
+              autoDuration={autoDuration}
               actualDuration={p?.durationSeconds}
               editing={!!p}
               disabled={!!specLocked || running || busy}
@@ -412,7 +417,8 @@ export function Composer({
         </div>
       )}
       <textarea
-        disabled={busy}
+        readOnly={busy}
+        aria-busy={busy}
         onPointerDown={() => change("")}
         rows={2}
         ref={input}
@@ -547,7 +553,7 @@ export function Composer({
       </div>
 
       {noVision && <small className="ws-alert">当前模型不支持图片，请切换模型或移除图片。</small>}
-      {!agent.executable && <small className="ws-alert">未找到本机 Codex 或 TCodex</small>}
+      {!agent.executable && <small className="ws-alert">未找到本机 Codex</small>}
     </div>
   );
 }

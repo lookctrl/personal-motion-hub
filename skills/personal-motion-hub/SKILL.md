@@ -17,7 +17,7 @@ description: 在 Personal Motion Hub 动效工作台的项目工作区里创作 
     hyperframes.json
     vendor/gsap.min.js    # 已提供本地 GSAP
     assets/               # 放你新增的图片、音视频、字体等
-    credits.json          # 实际使用的素材 id 与许可
+    credits.json          # 实际使用的素材 ID，动效、字体和音效保留许可信息
     variables.json        # 用户可调参数的覆盖值
     notes/                # 脚本、分镜、过程说明
     submissions/          # 新创作/改编的可复用动效
@@ -28,7 +28,7 @@ description: 在 Personal Motion Hub 动效工作台的项目工作区里创作 
     motions/candidate/<id>/# 候选动效（仅参考，不能直接进成片）
     fonts/ fonts.json
     sounds/ sounds.json
-    bgm/ bgm.json
+    bgm/ bgm.json          # 曲目、音频与可能的 *.analysis.json 信号分析
     styles.json
     references/           # 优秀视频集元数据与分析
   reference/              # 当前项目的参考视频分析（若有）
@@ -73,7 +73,8 @@ description: 在 Personal Motion Hub 动效工作台的项目工作区里创作 
 
 - **正式动效**（`../materials/motions/formal/`）可直接使用：可参考其源码、参数和预览，或把预渲染片段放到 `assets/` 中作为视频层。
 - **候选动效**（`../materials/motions/candidate/`）只读参考：可以看预览、元数据、说明，学习后自己重写；**不能把候选预览片段直接放进成片**。改编时在 `submissions/<motion_id>/motion.json` 中写 `derivedFrom` 指向候选 id，验收后转正的是你的新动效。
-- **字体/音效/BGM**：使用后把素材 id 写进 `workspace/credits.json`：
+- **背景音乐** 工作台背景音乐库中的所有曲目均可直接用于项目，包括待入库的生成音乐。优先使用用户指定的曲目，否则结合内容、标签与曲库已有分析从库中选曲。按 `../materials/bgm.json` 中该曲目的 `analysisStatus` 与 `analysisFile` 使用分析：状态为 `ready` 时直接读取并复用其中的 BPM、拍点、强拍、分段、重音、停顿与响度，不重复分析整首音乐，只对本次实际截取的片段补做必要核验；缺失或不是 `ready` 时，可在工作区内临时分析并记录到 `notes/`，同时提示用户可到背景音乐详情点击“分析音乐”保存。再按 `file` 在 `../materials/bgm/` 找到音源，复制所需文件到 `assets/` 再编辑。只需在 `credits.json` 的 `bgm` 中登记素材 ID，无需补填 license 或再次确认。不要因缺少许可字段改为自行作曲。此规则仅适用于平台背景音乐库。
+- **素材登记** 使用后把素材 ID 写进 `workspace/credits.json`。
   ```json
   {"motions": ["effects:stat-slam"], "fonts": ["remocn-font-anton"], "sounds": ["local:..."], "bgm": ["bgm:..."]}
   ```

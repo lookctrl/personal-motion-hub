@@ -114,7 +114,7 @@ TOOLS = [
     ),
     _tool(
         "pmh_search_bgm",
-        "检索本地背景音乐库。",
+        "检索本地背景音乐库，返回 analysisStatus 与 analysisSummary。已有信号分析时优先复用；库内曲目均可直接用于项目，使用后登记素材 ID。",
         {
             "query": {"type": "string"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -278,7 +278,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> Any:
             "/api/bgm",
             params={
                 "q": arguments.get("query", ""),
-                "include_pending": "false",
+                "include_pending": "true",
                 "limit": arguments.get("limit", 30),
             },
         )

@@ -739,6 +739,45 @@ export type MusicGenerationSettings = {
   configured: boolean;
 };
 
+export type BackgroundMusicSection = {
+  start: number;
+  end: number;
+  label: string;
+};
+
+export type BackgroundMusicAnalysisSummary = {
+  schemaVersion: number;
+  analyzerVersion: number;
+  kind: string;
+  sourceSha256: string;
+  analyzedAt: string;
+  durationSeconds: number;
+  bpm: number | null;
+  meter: number | null;
+  beatCount: number;
+  downbeatCount: number;
+  beatConfidence?: number | null;
+  downbeatConfidence?: number | string | null;
+  sectionCount: number;
+  sections: BackgroundMusicSection[];
+  loudness: {
+    lufsIntegrated?: number | null;
+    lufsShortTermMax?: number | null;
+    samplePeakDb?: number | null;
+    truePeakDb?: number | null;
+  };
+  clipping: {
+    detected: boolean;
+    count: number;
+    firstAt?: number | null;
+  };
+  breakCount: number;
+  breaks: Array<{ start: number; end: number; minDb?: number | null }>;
+  onsetCount: number;
+  strongAccentCount: number;
+  warnings: string[];
+};
+
 export type BackgroundMusic = {
   id: string;
   title: string;
@@ -754,6 +793,11 @@ export type BackgroundMusic = {
   libraryStatus: "active" | "pending" | string;
   tags: string[];
   notes: string;
+  analysisStatus: "ready" | "stale" | "missing" | string;
+  analysisUpdatedAt?: string | null;
+  analysisAnalyzerVersion?: number | null;
+  analysisSummary?: BackgroundMusicAnalysisSummary | null;
+  analysis?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
 };
@@ -851,7 +895,16 @@ export type StudioConversation = StudioConversationSummary & {
   project: StudioProject | null;
 };
 
+export type CategoryVersion = { id: string; name: string; version: number };
+export type CreationCategory = CategoryVersion & {
+  archived: boolean;
+  projectCount: number;
+  autoDuration: { min: number; max: number };
+};
+export type CategoryPrompt = CategoryVersion & { prompt: string };
+
 export type WorkspaceTurn = {
+  category?: (CategoryVersion & { stage?: "sample" | "edit" | "full" }) | null;
   id: string;
   projectId: string;
   seq: number;
@@ -863,6 +916,9 @@ export type WorkspaceTurn = {
   resultRevision?: string | null;
   assistantText: string;
   error?: string | null;
+  streamDisconnected?: boolean;
+  legacyTimeout?: boolean;
+  durationMs?: number | null;
   threadId?: string | null;
   turnId?: string | null;
   createdAt: string;
@@ -925,6 +981,8 @@ export type WorkspaceArtifact = {
   createdAt: string;
 };
 
+export type WorkspaceFile = { path: string; size: number; modified: number };
+
 export type WorkspaceVariable = {
   id: string;
   type: string;
@@ -952,9 +1010,10 @@ export type ChatPoint = {time:number; x:number; y:number; text:string; revision:
 export type ChatModel = {id:string; label:string; efforts?:string[]; defaultEffort?:string; modalities?:string[]; default?:boolean};
 export type ChatCatalog = {models?:ChatModel[]; modes?:string[]; servers?:string[]; skills:string[];files:string[]};
 export type ChatContext = {revision?:string; points:ChatPoint[]; skills:string[]; files:string[]; attachments:ChatFile[]; mode:string; effort:string};
-export type ChatQueueItem = {id:string; message:string; permission:string; modelId:string; attachments:ChatContext};
+export type ChatQueueItem = {id:string; createdAt:string; message:string; permission:string; modelId:string; attachments:ChatContext};
 
 export type ConversationItem = {
+  kind: "workspace" | "studio";
   id:string; title:string; updatedAt:string; archived:boolean; running:boolean; pending:boolean;
   rendering:boolean; lastMessage?:string; lastStatus?:string; queuedCount:number;
 };
@@ -965,14 +1024,54 @@ export type VideoSpec = {
   durationMode: "fixed" | "auto";
   durationSeconds: number | null;
 };
+export type VibeProduction = {
+  state: "planning" | "sample" | "building" | "checking" | "unchecked" | "review";
+  reason: string;
+  approvedSample?: string | null;
+};
+export type VibeShot = {
+  id: string; name: string; start: number; end: number; frame: number; caption: string; action: string;
+  point: string; audio: string; audioFrame: number | null; expect: string; claimId: string; clipId: string;
+  difficult: boolean; study: string; intentionalHold: string; planned: boolean;
+};
+export type VibeFeedback = {
+  platform: string; period: string; revision: string; views: number | null; favorites: number | null;
+  shares: number | null; averageSeconds: number | null; completion: number | null;
+  drops: {second: number; note: string}[]; lesson: string;
+};
+export type VibeBoard = {
+  width: number; height: number;
+  revision: string; url: string; duration: number; limit: number; fps: number; source: string;
+  declared: boolean; question: string; misconception: string; sample: boolean; status: VibeProduction;
+  shots: VibeShot[]; changed: string[]; checking: boolean;
+  design: Record<string,string>;
+  openings: {name: string; question: string; action: string; proof: string; selected: boolean; media: string}[];
+  claims: {id: string; statement: string; scope: string; source: string; counterexample: string;
+    test?: {expression: string; expected: number; value: number | null; matches: boolean} | null}[];
+  runs: Record<string, {checked: boolean; samples: number | null}>;
+  checks: {code: string; at: number; until: number | null; message: string; blocking: boolean}[];
+  music: {title: string; ready: boolean; beats: number[]; accents: number[]; downbeats: number[];
+    confidence?: string; bpm: number | null; sections: {start:number;end:number;label:string}[];
+    explicit: boolean; offset: number; at: number; end: number} | null;
+  feedback: VibeFeedback[];
+  lessons: {title: string; projectId: string; platform: string; revision: string; lesson: string}[];
+};
 export type WorkspaceProject = {
+  production?: VibeProduction;
+  archived: boolean;
+  starterPreview?: boolean;
+  categoryId: string;
+  sampleSeconds: number | null;
   videoSpec: VideoSpec;
   durationSeconds: number | null;
   fps: number;
   specError: string;
   durationPending: boolean;
   queue: ChatQueueItem[];
-  parent?: {title:string;projectId:string;revision:string;history?:Array<{user:string;assistant:string}>};
+  parent?: {title:string;projectId:string;revision:string;history?:Array<{
+    user:string;assistant:string;category?:CategoryVersion | null;
+    sentAt?: string; createdAt?: string; finishedAt?: string | null; status?: string; durationMs?: number | null;
+  }>};
   id: string;
   title: string;
   prompt: string;

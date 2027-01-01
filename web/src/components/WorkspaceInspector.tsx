@@ -7,9 +7,10 @@ import type { WorkspaceProject, WorkspaceVariable, WorkspaceRender } from "../ty
 import { formatBytes, formatDate } from "../utils";
 
 import { useToast } from "./Toast";
+import { WorkspaceFiles } from "./WorkspaceFiles";
 
 type Project = WorkspaceProject;
-export type InspectorTab = "预览" | "产物" | "署名" | "变量" | "版本";
+export type InspectorTab = "预览" | "分镜" | "产物" | "署名" | "变量" | "版本";
 const labels: Record<string, string> = {
   create: "创建",
   convert: "旧项目转换",
@@ -91,9 +92,11 @@ function Pending({ project }: { project: Project }) {
 function Artifacts({
   project,
   onFrame,
+  onReference,
 }: {
   project: Project;
   onFrame: (url: string, name: string) => void;
+  onReference: (path: string) => void;
 }) {
   const artifacts = project.artifacts.filter((a) => a.revisionId === project.currentRevision);
   const lint = artifacts.find((a) => a.kind === "lint");
@@ -106,7 +109,8 @@ function Artifacts({
   const submissions = project.submissions.filter((s) => s.revisionId === project.currentRevision);
   return (
     <>
-      <section>
+      <WorkspaceFiles project={project} onReference={onReference} />
+      {(frames.length > 0 || project.checking || error || lint) && <section>
         <div className="ws-line">
           <h3>关键帧</h3>
           <small>{project.checking ? "生成中…" : version(project.currentRevision)}</small>
@@ -118,12 +122,14 @@ function Artifacts({
                 <a href={f.url} target="_blank" rel="noreferrer">
                   <img src={f.url} alt={String(f.meta.name)} />
                 </a>
-                <button
-                  className="btn tiny secondary"
-                  onClick={() => onFrame(f.url, String(f.meta.name))}
-                >
-                  加入对话
-                </button>
+                {!project.archived && (
+                  <button
+                    className="btn tiny secondary"
+                    onClick={() => onFrame(f.url, String(f.meta.name))}
+                  >
+                    加入对话
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -138,7 +144,7 @@ function Artifacts({
             <pre>{text(lint.meta.result ?? (lint.meta.stderr || lint.meta.stdout))}</pre>
           </details>
         )}
-      </section>
+      </section>}
       {ref && (
         <section>
           <h3>参考分析</h3>
@@ -236,6 +242,7 @@ function Variables({ project, disabled, act }: InspectorProps) {
       className="ws-fields"
       onSubmit={(e) => {
         e.preventDefault();
+        if (disabled) return;
         void act(async () => {
           await api.workspaces.saveVariables(project.id, draft);
           setDraft({});
@@ -245,17 +252,23 @@ function Variables({ project, disabled, act }: InspectorProps) {
       {declarations.map((f) => (
         <label key={f.id}>
           {f.label || f.id}
-          <Variable
-            field={f}
-            value={draft[f.id] ?? overrides[f.id] ?? f.default}
-            change={(v) => setDraft({ ...draft, [f.id]: v })}
-          />
+          {project.archived ? (
+            <span>{text(overrides[f.id] ?? f.default ?? "—")}</span>
+          ) : (
+            <Variable
+              field={f}
+              value={draft[f.id] ?? overrides[f.id] ?? f.default}
+              change={(v) => setDraft({ ...draft, [f.id]: v })}
+            />
+          )}
           {f.description && <small>{f.description}</small>}
         </label>
       ))}
-      <button className="btn primary" disabled={disabled || !Object.keys(draft).length}>
-        保存变量
-      </button>
+      {!project.archived && (
+        <button className="btn primary" disabled={disabled || !Object.keys(draft).length}>
+          保存变量
+        </button>
+      )}
     </form>
   );
 }
@@ -376,7 +389,7 @@ function Versions({ project, disabled, act }: InspectorProps) {
                 >
                   {from === rev.id ? "收起" : "对比当前"}
                 </button>
-                <button
+                {!project.archived && <button
                   className="btn secondary tiny"
                   disabled={disabled}
                   onClick={async () => {
@@ -389,12 +402,12 @@ function Versions({ project, disabled, act }: InspectorProps) {
                   }}
                 >
                   恢复
-                </button>
+                </button>}
               </div>
             )}
             {from === rev.id && (
               <>
-                <CompareFrames project={project} from={from} />
+                {!project.archived && <CompareFrames project={project} from={from} />}
                 {specChange && <p>视频规格 · {specChange}</p>}
                 <div className="chat-diffs">
                   {diff.length === 0 && !specChange && <small>文件相同</small>}
@@ -464,12 +477,14 @@ function Versions({ project, disabled, act }: InspectorProps) {
 }
 
 export function WorkspaceInspector(
-  props: InspectorProps & { tab: InspectorTab; onFrame: (url: string, name: string) => void },
+  props: InspectorProps & {
+    tab: InspectorTab; onFrame: (url: string, name: string) => void; onReference: (path: string) => void;
+  },
 ) {
   const { project, tab } = props;
   return (
     <div className="ws-scroll ws-inspect" key={tab}>
-      {tab === "产物" && <Artifacts project={project} onFrame={props.onFrame} />}
+      {tab === "产物" && <Artifacts project={project} onFrame={props.onFrame} onReference={props.onReference} />}
       {tab === "署名" && <Credits project={project} />}
       {tab === "变量" && <Variables key={project.currentRevision} {...props} />}
       {tab === "版本" && <Versions key={project.currentRevision} {...props} />}

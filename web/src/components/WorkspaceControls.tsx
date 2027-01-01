@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { WorkspaceSettings } from "../types";
 import { MotionStagger } from "./MotionStagger";
 import { Connections } from "./Connections";
+import { CategoryManager } from "./CreationCategories";
 import { useToast } from "./Toast";
 
 export function WorkspacePreferences({
@@ -97,6 +98,7 @@ export function WorkspacePreferences({
           <span>{sidecar.cliInstalled ? "已安装" : "未安装"}</span>
         </div>
       </section>
+      <CategoryManager />
       <section className="settings-panel ws-skill">
         <header>
           <h2>personal-motion-hub 技能</h2>

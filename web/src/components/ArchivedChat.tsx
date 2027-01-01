@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { StudioConversation } from "../types";
 import { WorkspaceActions } from "./WorkspaceActions";
 import { RichText } from "./CodexConversation";
+import { CopyMessage, FinishedTime, TurnDuration, UserMessage } from "./MessageMeta";
 
 export function ArchivedChat({ id }: { id: string }) {
   const [chat, setChat] = useState<StudioConversation>();
@@ -25,7 +26,7 @@ export function ArchivedChat({ id }: { id: string }) {
   return (
     <div className="ws codex-home chat-archive">
       <header className="chat-header">
-        <WorkspaceActions current={id} />
+        <WorkspaceActions current={id} currentArchived />
         <strong className="ws-title">{chat?.title}</strong>
         <small>只读归档</small>
         <span className="ws-spacer" />
@@ -36,8 +37,13 @@ export function ArchivedChat({ id }: { id: string }) {
           {!chat && <p>{error || "正在读取对话…"}</p>}
           {chat?.turns.map((turn) => (
             <article className="chat-turn" key={turn.id}>
-              <div className="chat-user">{turn.userText}</div>
+              <UserMessage text={turn.userText} at={turn.createdAt} />
+              <TurnDuration turn={turn} />
               <RichText text={turn.assistantText || turn.error || ""} />
+              <footer className="ws-bar">
+                {turn.assistantText && <CopyMessage text={turn.assistantText} label="复制回复" />}
+                <FinishedTime turn={turn} />
+              </footer>
             </article>
           ))}
         </div>

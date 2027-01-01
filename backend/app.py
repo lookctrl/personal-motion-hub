@@ -30,6 +30,7 @@ from .config import (
     BGM_TMP_DIR,
     DATA_DIR,
     JXD_DIR,
+    PORT,
     REMOCN_THUMB_DIR,
     SHOTCRAFT_MEDIA_DIR,
     SHOTCRAFT_POSTER_DIR,
@@ -53,6 +54,7 @@ from .services.agent_studio import (
     start_turn,
 )
 from .services.background_music import (
+    analyze_background_music,
     bgm_counts,
     create_background_music,
     delete_background_music,
@@ -116,7 +118,7 @@ from .services.studio import (
 from .services.works import delete_work, get_work, list_works, publish_work, update_work
 from .services import hyperframes_worker
 from .services import workspace as workspace_service
-from .services import workspace_agent, workspace_chat
+from .services import creation_categories, workspace_agent, workspace_chat, workspace_files, vibe_review
 
 APP_VERSION = "0.14.0"
 
@@ -125,6 +127,7 @@ APP_VERSION = "0.14.0"
 async def lifespan(_: FastAPI):
     init_db()
     ensure_dirs()
+    creation_categories.upgrade_builtin_vibe_prompt()
     refresh_motion_runtime_audit()
     recover_render_jobs()
     recover_final_reviews()
@@ -973,10 +976,22 @@ def api_background_music(
 
 @app.get("/api/bgm/{item_id}")
 def api_background_music_detail(item_id: str) -> dict[str, Any]:
-    item = get_background_music(item_id)
+    item = get_background_music(item_id, include_analysis=True)
     if not item:
         raise _fail_not_found("背景音乐")
     return item
+
+
+@app.post("/api/bgm/{item_id}/analyze")
+def api_background_music_analyze(item_id: str) -> dict[str, Any]:
+    try:
+        return analyze_background_music(item_id)
+    except KeyError as exc:
+        raise _fail_not_found("背景音乐") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"背景音乐分析失败：{exc}") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=f"背景音乐分析失败：{exc}") from exc
 
 
 @app.post("/api/bgm/upload")
@@ -1333,6 +1348,7 @@ class WorkspaceVideoSpec(BaseModel):
 
 
 class WorkspaceCreateRequest(WorkspaceVideoSpec):
+    categoryId: str = creation_categories.GENERAL
     title: str = ""
     prompt: str = ""
     permission: str = ""
@@ -1341,6 +1357,8 @@ class WorkspaceCreateRequest(WorkspaceVideoSpec):
 
 
 class WorkspaceUpdateRequest(BaseModel):
+    archived: bool | None = None
+    categoryId: str | None = None
     title: str | None = None
     permission: str | None = None
     modelId: str | None = None
@@ -1348,6 +1366,7 @@ class WorkspaceUpdateRequest(BaseModel):
 
 
 class WorkspaceTurnRequest(BaseModel):
+    sampleRevision: str = ""
     message: str = Field(min_length=1, max_length=20000)
     permission: str | None = None
     modelId: str | None = None
@@ -1397,6 +1416,64 @@ class WorkspaceApproveRequest(BaseModel):
 class WorkspaceSettingsRequest(BaseModel):
     projectsRoot: str = ""
     model_config = {"extra": "forbid"}
+
+
+class CategoryCreateRequest(BaseModel):
+    name: str
+    prompt: str
+    model_config = {"extra": "forbid"}
+
+
+class CategoryUpdateRequest(BaseModel):
+    version: int = Field(ge=1)
+    name: str | None = None
+    prompt: str | None = None
+    archived: bool | None = None
+    reset: bool = False
+    model_config = {"extra": "forbid"}
+
+
+def _category_editor(x_pmh_actor: str | None = Header(default=None)) -> None:
+    if actor_from(x_pmh_actor) != "user":
+        raise HTTPException(403, "只有用户可以管理创作分类")
+
+
+@app.get("/api/workspaces/categories")
+def api_categories():
+    return {"items": creation_categories.catalog()}
+
+
+@app.get("/api/workspaces/categories/{category_id}")
+def api_category(category_id: str, version: int | None = Query(default=None, ge=1)):
+    try:
+        return creation_categories.detail(category_id, version)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/workspaces/categories", dependencies=[Depends(_category_editor)])
+def api_category_create(payload: CategoryCreateRequest):
+    try:
+        return creation_categories.create(**payload.model_dump())
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.patch("/api/workspaces/categories/{category_id}", dependencies=[Depends(_category_editor)])
+def api_category_update(category_id: str, payload: CategoryUpdateRequest):
+    try:
+        return creation_categories.update(category_id, **payload.model_dump())
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.delete("/api/workspaces/categories/{category_id}", dependencies=[Depends(_category_editor)])
+def api_category_delete(category_id: str):
+    try:
+        creation_categories.delete(category_id)
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/workspaces/settings")
@@ -1499,14 +1576,16 @@ def api_workspaces_list(
 
 
 @app.get("/api/workspaces/history")
-def api_workspace_history(q: str = Query("", max_length=200), offset: int = Query(0,ge=0),
-                          limit: int = Query(30,ge=1,le=100)) -> dict[str,Any]:
-    return workspace_service.conversation_history(q, offset, limit)
+def api_workspace_history(
+    q: str = Query("", max_length=200), offset: int = Query(0, ge=0),
+    limit: int = Query(30, ge=1, le=100), archived: bool | None = None,
+) -> dict[str, Any]:
+    return workspace_service.conversation_history(q, offset, limit, archived)
 
 
 @app.post("/api/workspaces")
 def api_workspace_create(payload: WorkspaceCreateRequest) -> dict[str, Any]:
-    data = payload.model_dump()
+    data = payload.model_dump(exclude_unset=True)
     reference = data.get("reference") or {}
     if reference.get("filePath"):
         upload = Path(reference["filePath"]).resolve()
@@ -1531,6 +1610,10 @@ def api_workspace_detail(project_id: str) -> dict[str, Any]:
 @app.patch("/api/workspaces/{project_id}")
 def api_workspace_update(project_id: str, payload: WorkspaceUpdateRequest,
                          x_pmh_actor: str | None = Header(default=None)) -> dict[str, Any]:
+    if payload.archived is not None and actor_from(x_pmh_actor) != "user":
+        raise HTTPException(status_code=403, detail="只有用户可以归档或恢复对话")
+    if payload.categoryId is not None and actor_from(x_pmh_actor) != "user":
+        raise HTTPException(status_code=403, detail="只有用户可以切换创作分类")
     if payload.videoSpec is not None and actor_from(x_pmh_actor) != "user":
         raise HTTPException(status_code=403, detail="只有用户可以修改视频规格")
     try:
@@ -1539,7 +1622,7 @@ def api_workspace_update(project_id: str, payload: WorkspaceUpdateRequest,
         )
     except KeyError as exc:
         raise _fail_not_found("动效工作区") from exc
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
@@ -1554,14 +1637,21 @@ def api_workspace_delete(project_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/workspaces/{project_id}/turns")
-def api_workspace_turn(project_id: str, payload: WorkspaceTurnRequest) -> dict[str, Any]:
+def api_workspace_turn(project_id: str, payload: WorkspaceTurnRequest,
+                       x_pmh_actor: str | None = Header(default=None)) -> dict[str, Any]:
+    if payload.sampleRevision and (payload.dispatch != "start" or actor_from(x_pmh_actor) != "user"):
+        raise HTTPException(403, "请由用户确认当前样片后继续")
+    if payload.dispatch == "recover" and actor_from(x_pmh_actor) != "user":
+        raise HTTPException(403, "请由用户重新连接并继续")
     try:
         if payload.dispatch == "queue":
             return workspace_chat.enqueue(project_id,payload.model_dump(exclude={"turnId","dispatch"}))
         if payload.dispatch == "steer":
             workspace_agent.steer_turn(project_id, payload.turnId, payload.message, payload.attachments)
             return workspace_service.get_workspace(project_id)
-        if payload.dispatch != "start":
+        if payload.dispatch == "recover" and not payload.turnId:
+            raise ValueError("请指定需要继续的回合")
+        if payload.dispatch not in {"start", "recover"}:
             raise ValueError("未知发送方式")
         return workspace_service.start_workspace_turn(
             project_id,
@@ -1569,6 +1659,8 @@ def api_workspace_turn(project_id: str, payload: WorkspaceTurnRequest) -> dict[s
             permission=payload.permission,
             model_id=payload.modelId,
             attachments=payload.attachments,
+            sample_revision=payload.sampleRevision,
+            recover_turn_id=payload.turnId if payload.dispatch == "recover" else "",
         )
     except KeyError as exc:
         raise _fail_not_found("动效工作区") from exc
@@ -1629,7 +1721,7 @@ def api_workspace_events(project_id: str, after: int = Query(0, ge=0)) -> dict[s
 
 @app.websocket("/api/workspaces/{project_id}/stream")
 async def workspace_stream(socket: WebSocket, project_id: str, after: int = 0):
-    if socket.headers.get("origin") not in {None, "http://127.0.0.1:4780"}:
+    if socket.headers.get("origin") not in {None, f"http://127.0.0.1:{PORT}"}:
         await socket.close(code=1008)
         return
     if not await run_in_threadpool(workspace_service.current_revision, project_id):
@@ -1829,6 +1921,85 @@ def api_workspace_render_cover(project_id: str, render_id: str) -> FileResponse:
     if not render:
         raise _fail_not_found("封面")
     return _workspace_file_response(render.get("cover_path"), "image/jpeg")
+
+
+class VibeDrop(BaseModel):
+    second: float = Field(ge=0, allow_inf_nan=False)
+    note: str = Field("", max_length=200)
+
+
+class VibeFeedback(BaseModel):
+    model_config = {"extra": "forbid", "allow_inf_nan": False}
+    revision: str
+    platform: str = Field(min_length=1, max_length=48)
+    period: str = Field(min_length=1, max_length=80)
+    views: int | None = Field(None, ge=0, le=10**12)
+    favorites: int | None = Field(None, ge=0, le=10**12)
+    shares: int | None = Field(None, ge=0, le=10**12)
+    completion: float | None = Field(None, ge=0, le=100)
+    averageSeconds: float | None = Field(None, ge=0, le=86400)
+    drops: list[VibeDrop] = Field(default_factory=list, max_length=80)
+    lesson: str = Field("", max_length=400)
+
+
+@app.get("/api/workspaces/{project_id}/storyboard")
+def api_storyboard(project_id: str, revision: str | None = None, subtitles: bool = False):
+    try:
+        board = vibe_review.detail(project_id, revision)
+    except KeyError as exc:
+        raise _fail_not_found("Vibe 工程版本") from exc
+    if subtitles:
+        return Response(vibe_review.srt(board["shots"], board["fps"]), media_type="application/x-subrip",
+                        headers={"Content-Disposition": f'attachment; filename="{board["revision"]}.srt"'})
+    return board
+
+
+@app.post("/api/workspaces/{project_id}/storyboard/check", dependencies=[Depends(_category_editor)])
+def api_check_storyboard(project_id: str, revision: str):
+    try:
+        return workspace_service.recheck_storyboard(project_id, revision)
+    except KeyError as exc:
+        raise _fail_not_found("工程版本") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.put("/api/workspaces/{project_id}/storyboard/feedback", dependencies=[Depends(_category_editor)])
+def api_save_feedback(project_id: str, payload: VibeFeedback):
+    try:
+        return {"items": workspace_service.save_vibe_feedback(project_id, payload.model_dump())}
+    except KeyError as exc:
+        raise _fail_not_found("工程版本") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/workspaces/{project_id}/files")
+def workspace_output_files(project_id: str):
+    try:
+        return {"items": workspace_files.list_files(project_id)}
+    except KeyError as exc:
+        raise _fail_not_found("工作区") from exc
+
+
+@app.get("/api/workspaces/{project_id}/file")
+def workspace_output_file(project_id: str, path: str, text: bool = False):
+    """Never execute a project file on the workbench origin. HTML uses the preview host."""
+    try:
+        file = workspace_files.file_path(project_id, path)
+        if text:
+            limit = 512 * 1024
+            with file.open("rb") as handle:
+                data = handle.read(limit + 1)
+            if b"\x00" in data:
+                raise HTTPException(415, "该文件不支持文本预览")
+            return {"text": data[:limit].decode("utf-8-sig", errors="replace"), "truncated": len(data) > limit}
+        return FileResponse(
+            file, media_type="application/octet-stream", filename=file.name,
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+        )
+    except (KeyError, OSError, ValueError) as exc:
+        raise _fail_not_found("工作区文件") from exc
 
 
 @app.get("/api/workspaces/{project_id}/artifacts/{artifact_id}")

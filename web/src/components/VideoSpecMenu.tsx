@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { VideoSpec } from "../types";
+import type { CreationCategory, VideoSpec } from "../types";
 import { AnimatedSelect } from "./AnimatedSelect";
 
 export const defaultVideoSpec: VideoSpec = {
@@ -22,8 +22,11 @@ function ratioOf({ width, height }: VideoSpec) {
 const resolutionLabel = (size: number) => (size === 2160 ? "4K" : size + "p");
 const shortEdge = (spec: VideoSpec) => Math.min(spec.width, spec.height);
 
-export function specLabel(spec: VideoSpec) {
-  const duration = spec.durationMode === "auto" ? "智能时长" : spec.durationSeconds + "s";
+type AutoDuration = CreationCategory["autoDuration"];
+
+export function specLabel(spec: VideoSpec, autoDuration?: AutoDuration) {
+  const autoLabel = autoDuration && autoDuration.min > 2 ? "智能时长 ≥" + autoDuration.min + "s" : "智能时长";
+  const duration = spec.durationMode === "auto" ? autoLabel : spec.durationSeconds + "s";
   return [ratioOf(spec), resolutionLabel(shortEdge(spec)), spec.fps + " fps", duration].join(" · ");
 }
 
@@ -35,13 +38,14 @@ function dimensions(ratio: string, edge: number) {
 
 type Props = {
   value: VideoSpec;
+  autoDuration?: AutoDuration;
   actualDuration?: number | null;
   editing: boolean;
   disabled: boolean;
   onSave: (next: VideoSpec) => void;
 };
 
-export function VideoSpecMenu({ value, actualDuration, editing, disabled, onSave }: Props) {
+export function VideoSpecMenu({ value, autoDuration, actualDuration, editing, disabled, onSave }: Props) {
   const [ratio, setRatio] = useState(ratioOf(value));
   const [edge, setEdge] = useState(shortEdge(value));
   const [fps, setFps] = useState(value.fps);
@@ -111,7 +115,7 @@ export function VideoSpecMenu({ value, actualDuration, editing, disabled, onSave
           <div className="spec-duration-field" data-auto={auto}>
             {auto ? (
               <span key="auto" role="status">
-                由 Agent 决定
+                {autoDuration ? `${autoDuration.min}–${autoDuration.max} 秒` : "由 Agent 决定"}
               </span>
             ) : (
               <label key="fixed">

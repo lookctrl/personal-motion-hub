@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -101,6 +102,37 @@ def probe_video(path: str | Path) -> dict[str, Any]:
         "video_codec": video.get("codec_name") if video else None,
         "audio_codec": audio.get("codec_name") if audio else None,
         "has_audio": bool(audio),
+    }
+
+
+def inspect_vibe_video(path: Path, probe: dict[str, Any]) -> dict[str, Any]:
+    """Flag intervals for review, including a still image that lasts until EOF."""
+    audio = bool(probe.get("has_audio"))
+    command = [
+        _tool("ffmpeg"), "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info",
+        "-threads", "2", "-filter_threads", "2", "-i", str(path),
+        "-map", "0:v:0", "-vf", "scale=480:480:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
+        "blackdetect=d=0.5:pix_th=0.10,freezedetect=n=-60dB:d=5",
+    ]
+    if audio:
+        command += ["-map", "0:a:0", "-af", "silencedetect=n=-50dB:d=1.5,volumedetect"]
+    result = run_command([*command, "-f", "null", "-"], timeout=300)
+    if result.returncode:
+        raise MediaError("无法完成视听检查")
+    intervals = []
+    starts: dict[str, float] = {}
+    for kind, edge, raw in re.findall(r"\b(black|freeze|silence)_(start|end):\s*([\d.]+)", result.stderr):
+        if edge == "start":
+            starts[kind] = float(raw)
+        elif kind in starts:
+            intervals.append({"kind": kind, "start": starts.pop(kind), "end": float(raw)})
+    for kind, start in starts.items():
+        end = probe.get("video_duration") if kind != "silence" else None
+        intervals.append({"kind": kind, "start": start, "end": end or probe["duration"]})
+    peak = re.search(r"\bmax_volume:\s*(-?\d+(?:\.\d+)?) dB", result.stderr)
+    return {
+        "hasAudio": audio, "peakDb": float(peak[1]) if peak else None,
+        "intervals": sorted(intervals, key=lambda item: item["start"]),
     }
 
 

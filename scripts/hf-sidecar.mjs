@@ -152,8 +152,11 @@ async function handlePreview(req, res, url) {
     return true;
   }
   try {
-    const stat = await fsp.stat(target);
-    if (stat.isDirectory()) { sendJson(res, 404, { error: "not found" }); return true; }
+    const [stat, resolved, base] = await Promise.all([fsp.lstat(target), fsp.realpath(target), fsp.realpath(dir)]);
+    if (!stat.isFile() || !resolved.startsWith(base + path.sep)) {
+      sendJson(res, 404, { error: "not found" });
+      return true;
+    }
     const ext = path.extname(target).toLowerCase();
     const types = {
       ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
@@ -163,6 +166,8 @@ async function handlePreview(req, res, url) {
       ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4", ".webm": "video/webm",
       ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg",
       ".m4a": "audio/mp4", ".flac": "audio/flac", ".woff2": "font/woff2", ".woff": "font/woff",
+      ".aac": "audio/aac", ".opus": "audio/ogg", ".avif": "image/avif", ".bmp": "image/bmp",
+      ".m4v": "video/mp4", ".md": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8",
       ".ttf": "font/ttf", ".otf": "font/otf",
     };
     const range = req.headers.range;
@@ -208,7 +213,7 @@ function previewWrapper(projectId, rev) {
 <script type="module" src="/vendor/hyperframes-player.js"></script>
 </head>
 <body>
-<hyperframes-player id="player" src="./index.html" controls></hyperframes-player>
+<hyperframes-player id="player" runtime-src="/vendor/hyperframe.runtime.iife.js" src="./index.html" controls></hyperframes-player>
 <div id="point-layer" title="点击画面向 Agent 指出位置"></div>
 <div id="point-marker"></div>
 <script>
@@ -218,8 +223,44 @@ function previewWrapper(projectId, rev) {
   const marker = document.getElementById("point-marker");
   const projectId = ${pid};
   const revision = ${revJson};
+  // Constrain playback only. Keep the source composition and render duration intact.
+  const sample = Number(new URLSearchParams(location.search).get("sample"));
+  if (Number.isFinite(sample) && sample > 0) {
+    player.setAttribute("range-start", "0");
+    player.setAttribute("range-end", String(sample));
+  }
+  let review = false;
+  function reviewMode(data) {
+    const stop = Math.min(sample > 0 ? sample : player.duration, player.duration);
+    const start = Math.min(Math.max(0, data.start || 0), stop);
+    const end = Math.min(data.end || stop, stop);
+    if (!player.ready || start >= end || ![start, end, data.time].every(Number.isFinite)) return;
+    review = true;
+    player.removeAttribute("controls");
+    player.disableClickToPlay = true;
+    player.pause();
+    player.rangeStart = 0;
+    player.rangeEnd = end;
+    player.rangeStart = start;
+    player.loop = !!data.loop;
+    player.muted = !!data.mute;
+    const doc = player.iframeElement?.contentDocument;
+    const css = doc && (doc.getElementById('pmh-review-caption-style') || doc.createElement('style'));
+    if (css && css.tagName === 'STYLE') {
+      css.id = 'pmh-review-caption-style';
+      css.textContent = data.noText ? '.caption,.subtitle,.spoken,.returnCopy,[data-caption]{visibility:hidden!important;opacity:0!important}' : '';
+      if (!css.isConnected) doc.head.append(css);
+    }
+    player.seek(Math.max(start, Math.min(end - 0.001, data.time)));
+    if (data.play) player.play();
+  }
   window.addEventListener("message", (event) => {
-    if (event.source !== window.parent || !event.data || event.data.type !== "pmh:point-mode") return;
+    if (event.source !== window.parent || !event.data) return;
+    if (event.data.type === "pmh:review" && event.data.projectId === projectId && event.data.revision === revision) {
+      reviewMode(event.data);
+      return;
+    }
+    if (event.data.type !== "pmh:point-mode") return;
     marker.style.display = "none";
     layer.style.pointerEvents = event.data.enabled ? "auto" : "none";
     layer.style.cursor = event.data.enabled ? "crosshair" : "default";
@@ -238,14 +279,17 @@ function previewWrapper(projectId, rev) {
   player.addEventListener("timeupdate", () => {
     window.parent.postMessage({ type: "pmh:time", time: Number(player.currentTime || 0), duration: Number(player.duration || 0) }, "*");
   });
+  player.addEventListener("ended", () => {
+    if (review && !player.loop) window.parent.postMessage({ type: "pmh:ended" }, "*");
+  });
   player.addEventListener("ready", () => {
     // Show a readable still during the opening fade. Start playback at zero
     // unless the user has already sought or selected a frame.
-    const still = Math.min(0.9, player.duration / 3);
+    const still = sample > 0 ? 0 : Math.min(0.9, player.duration / 3);
     if (still > 0 && !player.currentTime) {
       player.seek(still);
       const restart = () => {
-        if (Math.abs(player.currentTime - still) < 0.08) player.seek(0, { keepPlaying: true });
+        if (!review && Math.abs(player.currentTime - still) < 0.08) player.seek(0, { keepPlaying: true });
       };
       player.addEventListener("play", restart, { once: true });
       layer.addEventListener("click", () => player.removeEventListener("play", restart), { once: true });
@@ -346,7 +390,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", "http://pmh");
     if (req.method === "GET" && url.pathname === "/health") {
-      sendJson(res, 200, { ok: true, service: "pmh-hf-sidecar", protocol: 5, pid: process.pid, transport: "unix", projectsRoot: PROJECTS_ROOT, cli: fs.existsSync(HF_CLI) });
+      sendJson(res, 200, { ok: true, service: "pmh-hf-sidecar", protocol: 6, pid: process.pid, transport: "unix", projectsRoot: PROJECTS_ROOT, cli: fs.existsSync(HF_CLI) });
       return;
     }
     if (req.method === "GET" && url.pathname.startsWith("/vendor/")) {
@@ -386,7 +430,11 @@ const server = http.createServer(async (req, res) => {
         cliResult(res, result); return;
       }
       if (url.pathname === "/check" && body.dir) {
-        const result = await runCli(["check", "--json", String(body.dir)], { timeoutMs: 300000 });
+        const args = ["check", "--json", "--at-transitions", "--max-transition-samples", "180"];
+        if (Number.isFinite(body.end) && body.end > 0) args.push("--range", "0," + body.end);
+        if (Array.isArray(body.at) && body.at.length) args.push("--at", body.at.map(Number).join(","));
+        args.push(String(body.dir));
+        const result = await runCli(args, { timeoutMs: 300000 });
         cliResult(res, result); return;
       }
       if (url.pathname === "/snapshot" && body.dir) {

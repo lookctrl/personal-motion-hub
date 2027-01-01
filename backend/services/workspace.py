@@ -17,12 +17,13 @@ from typing import Any
 
 from ..config import DATA_DIR, ROOT, WORKS_COVER_DIR, WORKS_ORIGINAL_DIR, WORKS_PROXY_DIR
 from ..db import db, get_setting, json_dumps, json_loads, now_iso, set_setting, transaction
-from . import hyperframes_worker, video_specs
+from ..providers.config_store import codex_cli_name
+from . import creation_categories as categories, hyperframes_worker, video_specs, vibe_review
 from .activity import log_activity
-from .background_music import get_background_music
+from .background_music import WORKSPACE_MUSIC_RULE, get_background_music
 from .collected import get_collected
-from .media import MediaError, extract_reference_frames, make_cover, make_proxy, probe_video
-from .materials import materialize_materials, safe_name
+from .media import MediaError, extract_reference_frames, inspect_vibe_video, make_cover, make_proxy, probe_video
+from .materials import materialize_materials, safe_name, sync_bgm_materials, sync_vibe_materials
 from .motions import get_motion
 from .works import publish_work
 
@@ -55,6 +56,21 @@ def _serialized(fn):
     return locked
 
 
+def _editable(fn):
+    """Check the archive state under the same lock as the operation."""
+    @_serialized
+    @wraps(fn)
+    def checked(project_id: str, *args, **kwargs):
+        with db() as conn:
+            row = conn.execute("SELECT status FROM workspaces WHERE id=?", (project_id,)).fetchone()
+        if not row:
+            raise KeyError(project_id)
+        if row["status"] == "archived":
+            raise ValueError("对话已归档，请先恢复对话")
+        return fn(project_id, *args, **kwargs)
+    return checked
+
+
 def _require_idle(project_id: str) -> None:
     with db() as conn:
         active = conn.execute(
@@ -63,6 +79,14 @@ def _require_idle(project_id: str) -> None:
         ).fetchone()
     if active:
         raise ValueError("请先等待当前回合结束或停止本轮")
+
+
+def _has_active_render(project_id: str) -> bool:
+    with db() as conn:
+        return conn.execute(
+            "SELECT 1 FROM workspace_renders WHERE project_id=? AND status IN ('queued','running') LIMIT 1",
+            (project_id,),
+        ).fetchone() is not None
 
 
 _event_seq_lock = threading.Lock()
@@ -300,14 +324,14 @@ def project_spec(project_id: str) -> dict:
     return _saved_spec(project_dir(project_id), _load_manifest(project_id, revision["id"]))
 
 
-def _store_project_spec(root: Path, spec: dict) -> None:
+def _store_project_metadata(root: Path, **fields: Any) -> None:
     path = root / "project.json"
     data = _read_json_file(path, {})
     if not isinstance(data, dict):
         data = {}
-    if data.get("videoSpec") == spec:
+    if all(data.get(k) == v for k, v in fields.items()):
         return
-    data["videoSpec"] = spec
+    data.update(fields)
     temp = root / f".project-{uuid.uuid4().hex}.json"
     try:
         temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -316,7 +340,12 @@ def _store_project_spec(root: Path, spec: dict) -> None:
         temp.unlink(missing_ok=True)
 
 
-def _composition_state(root: Path, manifest: dict, spec: dict) -> dict:
+def _production_files(manifest: dict) -> dict[str, str]:
+    return {name: entry["sha256"] for name, entry in manifest["files"].items()
+            if not name.startswith("notes/") and name not in {"AGENTS.md", "credits.json"}}
+
+
+def _composition_state(root: Path, manifest: dict, spec: dict, *, auto_min: int = video_specs.MIN_SECONDS) -> dict:
     digest = manifest.get("files", {}).get("index.html", {}).get("sha256")
     state = {"durationSeconds": None, "specError": "", "durationPending": False}
     if not digest:
@@ -328,13 +357,14 @@ def _composition_state(root: Path, manifest: dict, spec: dict) -> dict:
             state["durationPending"] = True
         else:
             state["durationSeconds"] = actual["duration"]
-        video_specs.validate(spec, actual)
+        # An untouched starter is only a playable placeholder, never a duration decision.
+        video_specs.validate(spec, actual, auto_min=video_specs.MIN_SECONDS if state["durationPending"] else auto_min)
     except ValueError as exc:
         state["specError"] = f"工程规格不符，{exc}"
     return state
 
 
-@_serialized
+@_editable
 def create_snapshot(
     project_id: str,
     *,
@@ -344,16 +374,17 @@ def create_snapshot(
     force: bool = False,
     parent_override: str | None = None,
     video_spec: dict | None = None,
+    category_id: str | None = None,
+    stage: str = "",
+    fork_sample: float | None = None,
+    fork_draft: bool = False,
+    fork_issue: str = "",
 ) -> dict[str, Any]:
     root = project_dir(project_id)
     manifest = compute_manifest(root)
     current = current_revision(project_id)
     base = _load_manifest(project_id, parent_override or current["id"]) if current else {}
     spec = video_specs.normalize(video_spec) if video_spec else _saved_spec(root, base)
-    if (current and not force and not current["incomplete"]
-            and current["contentHash"] == manifest["hash"] and base.get("videoSpec") == spec):
-        _store_project_spec(root, spec)
-        return {**current, "unchanged": True}
     manifest["videoSpec"] = spec
     if reason == "create":
         manifest["starterIndexHash"] = manifest["files"]["index.html"]["sha256"]
@@ -361,7 +392,63 @@ def create_snapshot(
         manifest["starterIndexHash"] = base["starterIndexHash"]
     elif current and current["reason"] == "create" and "videoSpec" not in base:
         manifest["starterIndexHash"] = base.get("files", {}).get("index.html", {}).get("sha256")
-    manifest["composition"] = _composition_state(root, manifest, spec)
+    if category_id is None:
+        with db() as conn:
+            category_id = conn.execute("SELECT category_id FROM workspaces WHERE id=?", (project_id,)).fetchone()[0]
+    if spec["durationMode"] == "auto":
+        manifest["autoMinSeconds"] = categories.auto_min_seconds(category_id)
+    manifest["composition"] = _composition_state(
+        root, manifest, spec, auto_min=manifest.get("autoMinSeconds", video_specs.MIN_SECONDS),
+    )
+    # Keep the review range with this immutable revision, independently of the
+    # full composition duration. Notes-only turns must not create a sample.
+    sample = fork_sample if reason == "fork" else base.get("sampleSeconds")
+    index = manifest["files"].get("index.html", {}).get("sha256")
+    if fork_draft or (incomplete and stage == "sample"):
+        manifest["sampleDraft"] = True
+    elif not stage and base.get("sampleDraft"):
+        manifest["sampleDraft"] = True
+    elif not incomplete:
+        if stage == "sample" and index and index != manifest.get("starterIndexHash"):
+            sample = categories.SAMPLE_SECONDS
+        elif sample and stage in {"full", "edit"}:
+            # A successful chat reply alone cannot turn an opening into a full film.
+            total = base["composition"].get("durationSeconds")
+            if (_production_files(manifest) != _production_files(base)
+                    or (stage == "full" and total is not None and total <= sample)):
+                sample = None
+    if category_id == categories.VIBE:
+        manifest["vibe"] = True
+        if base.get("approvedSample"):
+            manifest["approvedSample"] = base["approvedSample"]
+        if stage == "full" and base.get("sampleSeconds"):
+            # Approval is durable even if a full turn later fails or makes no progress.
+            manifest["approvedSample"] = current["id"]
+            sample = None
+        if stage == "full" and incomplete:
+            manifest["assemblyIssue"] = "整片制作中断，可继续完成剩余镜头"
+        elif fork_issue:
+            manifest["assemblyIssue"] = fork_issue
+        elif base.get("assemblyIssue") and (incomplete or (
+              _production_files(manifest) == _production_files(base)
+              and all(base["files"].get(p) == manifest["files"].get(p) for p in vibe_review.SHEETS))):
+            manifest["assemblyIssue"] = base["assemblyIssue"]
+        elif (stage == "full" and base.get("sampleSeconds")
+              and (manifest["composition"]["durationSeconds"] or 0) > base["sampleSeconds"]
+              and _production_files(manifest) == _production_files(base)):
+            manifest["assemblyIssue"] = "样片已确认，尚未制作后续镜头"
+    if sample:
+        manifest["sampleSeconds"] = min(sample, manifest["composition"]["durationSeconds"] or sample)
+    if manifest.get("vibe") and not sample and manifest["composition"]["durationSeconds"]:
+        static_issue = vibe_review.reason(vibe_review.analyze(root, manifest, spec)["checks"])
+        if static_issue:
+            manifest["assemblyIssue"] = static_issue
+    if (current and not force and (incomplete or not current["incomplete"])
+            and current["contentHash"] == manifest["hash"] and base.get("videoSpec") == spec
+            and all(base.get(k) == manifest.get(k) for k in
+                    ("sampleSeconds", "sampleDraft", "assemblyIssue", "approvedSample"))):
+        _store_project_metadata(root, videoSpec=spec)
+        return {**current, "unchanged": True}
     with db() as conn:
         count = conn.execute(
             "SELECT COUNT(*) AS n FROM workspace_revisions WHERE project_id=?", (project_id,)
@@ -376,7 +463,7 @@ def create_snapshot(
         json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
     )
     _materialize_preview(root, manifest, root / "preview" / revision_id)
-    _store_project_spec(root, spec)
+    _store_project_metadata(root, videoSpec=spec)
     total_bytes = sum(int(entry.get("size") or 0) for entry in manifest["files"].values())
     parent_id = parent_override if parent_override is not None else (current["id"] if current else None)
     stamp = now_iso()
@@ -430,7 +517,7 @@ def _load_manifest(project_id: str, revision_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-@_serialized
+@_editable
 def restore_revision(project_id: str, revision_id: str) -> dict[str, Any]:
     _require_idle(project_id)
     root = project_dir(project_id)
@@ -551,7 +638,8 @@ def _agents_md(project_id: str) -> str:
 
 ## 素材规则
 - 正式动效（`materials/motions/formal/`）可直接使用；候选动效（`materials/motions/candidate/`）只读参考，不能把候选预览片段直接放进成片，需要改编后在 `submissions/` 里登记 `derivedFrom`。
-- 字体、音效、BGM 使用后必须把素材 id 和许可写进 `credits.json`，格式：`{{"motions":[],"fonts":[],"sounds":[],"bgm":[]}}`。
+- 在 `credits.json` 登记实际使用的素材 ID，格式为 `{{"motions":[],"fonts":[],"sounds":[],"bgm":[]}}`。字体、音效和动效保留各自的许可信息。
+- {WORKSPACE_MUSIC_RULE}
 - 用户可调参数写进 `variables.json`（key 为变量 id，value 为用户覆盖值），并在 HTML 根节点用 `data-composition-variables` 声明默认值，脚本用 `window.__hyperframes.getVariables()` 读取。
 - 新创作或改编出的可复用动效放到 `submissions/<motion_id>/`，包含 `motion.json`（title、category、summary、license、derivedFrom、durationSeconds）与可运行的 `index.html`。
 - 过程说明、脚本、分镜写进 `notes/`，方便用户回看。
@@ -605,8 +693,10 @@ def _project_dict(row: dict[str, Any]) -> dict[str, Any]:
         "id": project_id,
         "title": row["title"],
         "prompt": row.get("user_text") or "",
+        "categoryId": row.get("category_id") or categories.GENERAL,
         "referenceMode": row.get("reference_mode") or "none",
         "status": row.get("status") or "active",
+        "archived": row.get("status") == "archived",
         "permission": row.get("permission") or "auto",
         "modelId": row.get("model_id") or "",
         "threadId": row.get("thread_id") or "",
@@ -620,10 +710,13 @@ def _project_dict(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def conversation_history(query: str = "", offset: int = 0, limit: int = 30) -> dict[str, Any]:
+def conversation_history(
+    query: str = "", offset: int = 0, limit: int = 30, archived: bool | None = None,
+) -> dict[str, Any]:
     """List project conversations and historical Studio chats without loading projects."""
     sql = """
-        SELECT w.id AS id,w.title AS title,w.updated_at AS updated_at,0 AS archived,t.status AS status,
+        SELECT w.id AS id,w.title AS title,w.updated_at AS updated_at,'workspace' AS kind,
+               w.status='archived' AS archived,t.status AS status,
                substr(coalesce(t.user_text, w.user_text),1,160) AS last_text,
                EXISTS (SELECT 1 FROM workspace_approvals a WHERE a.project_id=w.id AND a.status='pending') AS pending,
                EXISTS (SELECT 1 FROM workspace_renders r WHERE r.project_id=w.id AND r.status IN ('running','queued')) AS rendering,
@@ -635,7 +728,7 @@ def conversation_history(query: str = "", offset: int = 0, limit: int = 30) -> d
         OR EXISTS (SELECT 1 FROM workspace_turns h WHERE h.project_id=w.id
                    AND (instr(lower(h.user_text),:term) OR instr(lower(h.assistant_text),:term)))
         UNION ALL
-        SELECT c.id,c.title,c.updated_at,1,NULL,substr(t.user_text,1,160),0,0,0
+        SELECT c.id,c.title,c.updated_at,'studio',1,NULL,substr(t.user_text,1,160),0,0,0
         FROM studio_conversations c JOIN studio_turns t ON t.id=(
             SELECT id FROM studio_turns WHERE conversation_id=c.id ORDER BY seq DESC LIMIT 1
         )
@@ -643,12 +736,13 @@ def conversation_history(query: str = "", offset: int = 0, limit: int = 30) -> d
         OR EXISTS (SELECT 1 FROM studio_turns h WHERE h.conversation_id=c.id
                    AND (instr(lower(h.user_text),:term) OR instr(lower(h.assistant_text),:term)))
     """
-    params = {"term":query.strip().lower(), "size":limit, "offset":offset}
+    sql = f"SELECT * FROM ({sql}) WHERE :archived IS NULL OR archived=:archived"
+    params = {"term": query.strip().lower(), "size": limit, "offset": offset, "archived": archived}
     with db() as conn:
         total = conn.execute(f"SELECT COUNT(*) FROM ({sql})",params).fetchone()[0]
         rows = conn.execute(sql+" ORDER BY updated_at DESC, id DESC LIMIT :size OFFSET :offset",params).fetchall()
     return {"total":total,"items":[{
-        "id":row["id"], "title":row["title"], "updatedAt":row["updated_at"],
+        "id":row["id"], "kind":row["kind"], "title":row["title"], "updatedAt":row["updated_at"],
         "archived":bool(row["archived"]), "running":row["status"] in {"queued","running"},
         "pending":bool(row["pending"]), "rendering":bool(row["rendering"]),
         "queuedCount":row["queued_count"], "lastStatus":row["status"], "lastMessage":row["last_text"],
@@ -739,27 +833,7 @@ def get_workspace(project_id: str) -> dict[str, Any] | None:
     directory = project_dir(project_id)
     item = _project_dict(dict(row))
     item["revisions"] = [_revision_dict(dict(entry)) for entry in revisions]
-    item["turns"] = [
-        {
-            "id": turn["id"],
-            "projectId": turn["project_id"],
-            "seq": turn["seq"],
-            "userText": turn["user_text"],
-            "status": turn["status"],
-            "permission": turn["permission"],
-            "modelId": turn["model_id"],
-            "baseRevision": turn.get("base_revision"),
-            "resultRevision": turn.get("result_revision"),
-            "assistantText": turn.get("assistant_text") or "",
-            "error": turn.get("error"),
-            "threadId": turn.get("thread_id"),
-            "turnId": turn.get("turn_id"),
-            "createdAt": turn["created_at"],
-            "updatedAt": turn["updated_at"],
-            "finishedAt": turn.get("finished_at"),
-        }
-        for turn in reversed(turns)
-    ]
+    item["turns"] = [_turn_dict(turn) for turn in reversed(turns)]
     item["events"] = [
         {
             "id": event["id"],
@@ -863,10 +937,28 @@ def get_workspace(project_id: str) -> dict[str, Any] | None:
     item["reference"] = _reference_summary(project_id)
     manifest = _load_manifest(project_id, item["currentRevision"]) if item["currentRevision"] else {}
     spec = _saved_spec(directory, manifest)
-    state = manifest.get("composition") or _composition_state(directory, manifest, spec)
+    state = manifest.get("composition")
+    # Changing category doesn't rewrite the snapshot. Recheck its immutable root
+    # if the cached validation was performed under different duration rules.
+    auto_min = categories.auto_min_seconds(item["categoryId"])
+    if not state or (spec["durationMode"] == "auto" and manifest.get("autoMinSeconds", video_specs.MIN_SECONDS) != auto_min):
+        state = _composition_state(directory, manifest, spec, auto_min=auto_min)
     item.update(videoSpec=spec, width=spec["width"], height=spec["height"], fps=spec["fps"])
     item.update(state)
+    item["starterPreview"] = bool(manifest.get("starterIndexHash")) and (
+        manifest["starterIndexHash"] == manifest.get("files", {}).get("index.html", {}).get("sha256")
+    )
+    item["sampleSeconds"] = manifest.get("sampleSeconds")
+    if item["sampleSeconds"]:
+        item["previewUrl"] += f"?sample={item['sampleSeconds']:g}"
     item["checking"] = (project_id, item["currentRevision"]) in _checking
+    if item["categoryId"] == categories.VIBE:
+        report = vibe_review.existing(project_id, item["currentRevision"])
+        item["production"] = vibe_review.state_of(
+            manifest, report, incomplete=bool(revisions and revisions[0]["incomplete"]),
+        )
+        if item["checking"] and item["production"]["state"] in ("review", "unchecked"):
+            item["production"]["state"] = "checking"
     from . import workspace_chat
     item["queue"] = workspace_chat.queue_items(project_id)
     fork_info = _read_json_file(directory / "fork.json",None)
@@ -946,7 +1038,7 @@ def _variables_state(project_id: str) -> dict[str, Any]:
     return {"declarations": declarations, "overrides": overrides}
 
 
-@_serialized
+@_editable
 def save_variables(project_id: str, values: dict[str, Any]) -> dict[str, Any]:
     _require_idle(project_id)
     workspace = workspace_dir(project_id)
@@ -963,16 +1055,21 @@ def save_variables(project_id: str, values: dict[str, Any]) -> dict[str, Any]:
     return {"variables": _variables_state(project_id), "revision": revision}
 
 
-def create_workspace(payload: dict[str, Any]) -> dict[str, Any]:
+def create_workspace(payload: dict[str, Any], *, inherit_category: bool = False) -> dict[str, Any]:
     title = str(payload.get("title") or "").strip()[:120] or "新动效项目"
     prompt = str(payload.get("prompt") or "").strip()[:20000]
     permission = str(payload.get("permission") or "auto")
     if permission not in PERMISSIONS:
         raise ValueError("无效的权限档位")
     model_id = str(payload.get("modelId") or "").strip()
+    category_id = payload.get("categoryId", categories.GENERAL)
+    with db() as conn:
+        categories.require_available(conn, category_id, inherited=inherit_category)
+    if category_id == categories.VIBE and "durationMode" not in payload and payload.get("durationSeconds") is None:
+        payload = {**payload, "durationMode": "auto"}
     spec = video_specs.normalize(payload)
     # HyperFrames needs a playable duration even before the first agent turn.
-    duration = spec["durationSeconds"] or video_specs.DEFAULT_SECONDS
+    duration = spec["durationSeconds"] or max(video_specs.DEFAULT_SECONDS, categories.auto_min_seconds(category_id))
 
     project_id = uuid.uuid4().hex
     directory = project_dir(project_id)
@@ -993,20 +1090,21 @@ def create_workspace(payload: dict[str, Any]) -> dict[str, Any]:
             )
 
         materialize_materials(project_id, directory)
+        if category_id == categories.VIBE:
+            sync_vibe_materials(directory)
+        stamp = now_iso()
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            categories.require_available(conn, category_id, inherited=inherit_category)
+            conn.execute(
+                """INSERT INTO workspaces(
+                    id, title, user_text, reference_mode, category_id, permission, model_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (project_id, title, prompt, reference_mode, category_id, permission, model_id, stamp, stamp),
+            )
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
         raise
-    stamp = now_iso()
-    with db() as conn:
-        conn.execute(
-            """
-            INSERT INTO workspaces(
-              id, title, user_text, reference_mode, status, current_revision,
-              thread_id, permission, model_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'active', '', '', ?, ?, ?, ?)
-            """,
-            (project_id, title, prompt, reference_mode, permission, model_id, stamp, stamp),
-        )
     (directory / "project.json").write_text(
         json.dumps(
             {
@@ -1014,6 +1112,7 @@ def create_workspace(payload: dict[str, Any]) -> dict[str, Any]:
                 "title": title,
                 "prompt": prompt,
                 "referenceMode": reference_mode,
+                "categoryId": category_id,
                 "videoSpec": spec,
                 "createdAt": stamp,
             },
@@ -1034,14 +1133,44 @@ def update_workspace(project_id: str, payload: dict[str, Any]) -> dict[str, Any]
     project = get_workspace(project_id)
     if not project:
         raise KeyError(project_id)
+    if "archived" in payload:
+        if len(payload) != 1:
+            raise ValueError("请单独归档或恢复对话")
+        archived = payload["archived"]
+        if archived == project["archived"]:
+            return project
+        if archived:
+            _require_idle(project_id)
+            if project["pendingApprovals"]:
+                raise ValueError("请先处理等待回复的请求")
+            if project["queue"]:
+                raise ValueError("请先处理排队消息")
+            if _has_active_render(project_id):
+                raise ValueError("请等待渲染结束后再归档")
+        # Filing a conversation does not change its last activity or revision.
+        status = "archived" if archived else "active"
+        with db() as conn:
+            conn.execute("UPDATE workspaces SET status=? WHERE id=?", (status, project_id))
+        from .workspace_chat import signal_project
+        signal_project(project_id)
+        return {**project, "status": status, "archived": archived}
+    if project["archived"]:
+        raise ValueError("对话已归档，请先恢复对话")
+    category_id = payload.get("categoryId", project["categoryId"])
+    if category_id != project["categoryId"]:
+        _require_idle(project_id)
+        with db() as conn:
+            categories.require_available(conn, category_id)
     if "videoSpec" in payload:
         spec = video_specs.normalize(payload["videoSpec"])
         if spec != project["videoSpec"]:
             _require_idle(project_id)
-            if any(r["status"] in {"queued", "running"} for r in project["renders"]):
+            if _has_active_render(project_id):
                 raise ValueError("请等待渲染结束后再调整视频规格")
-            create_snapshot(project_id, reason="specs", force=True, video_spec=spec)
+            create_snapshot(project_id, reason="specs", force=True, video_spec=spec, category_id=category_id)
     updates: dict[str, Any] = {}
+    if category_id != project["categoryId"]:
+        updates["category_id"] = category_id
     if "title" in payload and str(payload.get("title") or "").strip():
         updates["title"] = str(payload["title"]).strip()[:120]
     if "permission" in payload and str(payload.get("permission")) in PERMISSIONS:
@@ -1053,10 +1182,17 @@ def update_workspace(project_id: str, payload: dict[str, Any]) -> dict[str, Any]
     updates["updated_at"] = now_iso()
     assignments = ", ".join(f"{key}=?" for key in updates)
     with db() as conn:
+        if "category_id" in updates:
+            conn.execute("BEGIN IMMEDIATE")
+            categories.require_available(conn, category_id)
+            _store_project_metadata(project_dir(project_id), categoryId=category_id)
         conn.execute(
             f"UPDATE workspaces SET {assignments} WHERE id=?",
             (*updates.values(), project_id),
         )
+    if "category_id" in updates:
+        from .workspace_chat import signal_project
+        signal_project(project_id)
     return get_workspace(project_id) or {}
 
 
@@ -1299,12 +1435,23 @@ def append_turn_event(turn_id: str, event_type: str, payload: dict[str, Any]) ->
     return seq
 
 
+def stream_disconnected(error: Any) -> bool:
+    # Older turns store a serialized app-server error. Its final code can be
+    # "other" even when all the intermediate notices used responseStreamDisconnected.
+    message = str(error or "").lower()
+    return any(marker in message for marker in (
+        "responsestreamdisconnected", "stream disconnected before completion",
+        "stream closed before response.completed",
+    ))
+
+
 def _turn_dict(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"],
         "projectId": row["project_id"],
         "seq": row["seq"],
         "userText": row["user_text"],
+        "category": json_loads(row.get("category_json")),
         "status": row["status"],
         "permission": row["permission"],
         "modelId": row["model_id"],
@@ -1312,6 +1459,9 @@ def _turn_dict(row: dict[str, Any]) -> dict[str, Any]:
         "resultRevision": row.get("result_revision"),
         "assistantText": row.get("assistant_text") or "",
         "error": row.get("error"),
+        "streamDisconnected": row["status"] == "failed" and stream_disconnected(row.get("error")),
+        "legacyTimeout": row["status"] == "failed" and row.get("error") == "Agent 回合超时",
+        "durationMs": row.get("duration_ms"),
         "threadId": row.get("thread_id"),
         "turnId": row.get("turn_id"),
         "createdAt": row["created_at"],
@@ -1320,7 +1470,7 @@ def _turn_dict(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@_serialized
+@_editable
 def start_workspace_turn(
     project_id: str,
     *,
@@ -1329,6 +1479,8 @@ def start_workspace_turn(
     model_id: str | None = None,
     attachments: dict[str, Any] | None = None,
     queued_id: str | None = None,
+    sample_revision: str = "",
+    recover_turn_id: str = "",
 ) -> dict[str, Any]:
     from . import workspace_agent, workspace_chat
 
@@ -1339,11 +1491,38 @@ def start_workspace_turn(
         raise ValueError("请输入本轮需求")
     if workspace.get("running"):
         raise ValueError("当前项目已有正在执行的回合")
+    if sample_revision and (sample_revision != workspace["currentRevision"] or not workspace["sampleSeconds"]
+                            or workspace["specError"] or workspace["durationPending"]):
+        raise ValueError("样片已更新或规格不符，请刷新并核对当前预览")
+    resume_full = False
+    if recover_turn_id:
+        last = workspace["turns"][-1] if workspace["turns"] else None
+        if (not last or last["id"] != recover_turn_id or not (last["streamDisconnected"] or last["legacyTimeout"])
+                or last["resultRevision"] != workspace["currentRevision"] or last["userText"].strip() == "/compact"):
+            raise ValueError("项目进度已变化，请刷新后查看最新消息")
+        # A retry deliberately reuses the saved input, never a draft from another tab.
+        original = next((e["payload"] for e in workspace["events"]
+                         if e["turnId"] == recover_turn_id and e["type"] == "user.context"), {})
+        previous = last.get("category") or {}
+        resume_full = previous.get("id") == workspace["categoryId"] and previous.get("stage") == "full"
+        attachments = {**original, "revision": workspace["currentRevision"],
+                       "effort": (attachments or {}).get("effort", original.get("effort", ""))}
     attachments = workspace_chat.validate_context(project_id, attachments or {})
     if message.strip()=="/compact" and any(attachments[k] for k in ("files","skills","attachments","points")):
         raise ValueError("请先发送或移除附件，再压缩上下文")
     if message.strip()=="/compact" and not workspace.get("threadId"):
         raise ValueError("当前项目还没有可压缩的会话")
+    try:
+        if workspace["categoryId"] == categories.VIBE:
+            sync_vibe_materials(project_dir(project_id))
+        sync_bgm_materials(project_dir(project_id))
+    except Exception as exc:
+        log_activity(
+            "workspace",
+            "materials",
+            target_id=project_id,
+            message=f"同步工作区素材失败：{str(exc)[:300]}",
+        )
     effective_permission = permission or workspace["permission"] or "auto"
     if effective_permission not in PERMISSIONS:
         effective_permission = "auto"
@@ -1357,14 +1536,25 @@ def start_workspace_turn(
             ).fetchone()["seq"]
         )
     base_revision = workspace.get("currentRevision") or ""
+    manifest = _load_manifest(project_id, base_revision)
+    starter = bool(manifest.get("sampleDraft")) or (
+        manifest.get("starterIndexHash") == manifest.get("files", {}).get("index.html", {}).get("sha256")
+    )
+    if workspace["categoryId"] == categories.VIBE and (manifest.get("approvedSample") or manifest.get("assemblyIssue")):
+        starter = False
     stamp = now_iso()
     with db() as conn:
+        category = None if message.strip() == "/compact" else categories.pin(
+            conn, workspace["categoryId"], message, starter=starter,
+            pending=bool(workspace["sampleSeconds"]), confirmed=bool(sample_revision) or resume_full,
+            planning=attachments["mode"] == "plan",
+        )
         conn.execute(
             """
             INSERT INTO workspace_turns(
               id, project_id, seq, user_text, status, permission, model_id,
-              base_revision, thread_id, events_path, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
+              base_revision, thread_id, events_path, created_at, updated_at, category_json
+            ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 turn_id,
@@ -1378,6 +1568,7 @@ def start_workspace_turn(
                 f"runs/{turn_id}/events.jsonl",
                 stamp,
                 stamp,
+                json_dumps(category) if category else None,
             ),
         )
         conn.execute(
@@ -1385,10 +1576,16 @@ def start_workspace_turn(
             (stamp, effective_permission, effective_model, project_id),
         )
         if queued_id:
-            deleted = conn.execute("DELETE FROM workspace_queue WHERE id=? AND project_id=?", (queued_id,project_id))
-            if not deleted.rowcount:
+            queued = conn.execute(
+                "DELETE FROM workspace_queue WHERE id=? AND project_id=? RETURNING created_at",
+                (queued_id, project_id),
+            ).fetchone()
+            if not queued:
                 raise ValueError("排队消息已被处理")
-    append_turn_event(turn_id, "user.context", attachments)
+    # Preserve when the user sent a queued message without counting the time
+    # it waited in the queue as execution time or adding metadata to model input.
+    sent_at = queued["created_at"] if queued_id else stamp
+    append_turn_event(turn_id, "user.context", {**attachments, "sentAt": sent_at})
     if attachments.get("points"):
         append_turn_event(turn_id, "user.annotations", {"points": attachments["points"][:20], "revision": base_revision})
     thread = threading.Thread(
@@ -1410,7 +1607,11 @@ def finalize_turn(
     error: str | None = None,
     thread_id: str | None = None,
     provider_turn_id: str | None = None,
+    duration_ms: int | None = None,
+    finished_at: str | None = None,
 ) -> dict[str, Any] | None:
+    # Saving a large snapshot and extracting preview frames are post-processing.
+    finished_at = finished_at or now_iso()
     with db() as conn:
         row = conn.execute("SELECT * FROM workspace_turns WHERE id=?", (turn_id,)).fetchone()
         if not row:
@@ -1421,7 +1622,10 @@ def finalize_turn(
         reason="turn",
         turn_id=turn_id,
         incomplete=status in {"failed", "cancelled"},
-        force=status in {"failed", "cancelled"},
+        # Keep partial edits, but a dropped connection with no changes should
+        # leave the last usable preview and its review state in place.
+        force=status == "cancelled" or (status == "failed" and not stream_disconnected(error)),
+        stage=json_loads(row["category_json"], {}).get("stage", ""),
     )
     stamp = now_iso()
     with db() as conn:
@@ -1434,7 +1638,7 @@ def finalize_turn(
             UPDATE workspace_turns
             SET status=?, assistant_text=?, error=?, result_revision=?,
                 thread_id=COALESCE(?, thread_id), turn_id=COALESCE(?, turn_id),
-                updated_at=?, finished_at=?
+                updated_at=?, finished_at=?, duration_ms=?
             WHERE id=?
             """,
             (
@@ -1445,7 +1649,8 @@ def finalize_turn(
                 thread_id,
                 provider_turn_id,
                 stamp,
-                stamp,
+                finished_at,
+                duration_ms,
                 turn_id,
             ),
         )
@@ -1456,14 +1661,48 @@ def finalize_turn(
     if status == "succeeded":
         queue_checks(project_id, revision["id"], turn_id)
     append_turn_event(turn_id, "turn.finished", {"status":status, "revision":revision["id"]})
-    return _turn_dict(dict(row)) | {"resultRevision": revision["id"], "status": status}
+    return _turn_dict(dict(row)) | {
+        "resultRevision": revision["id"], "status": status, "finishedAt": finished_at, "durationMs": duration_ms,
+    }
 
 
 _checking: set[tuple[str, str]] = set()
 _checks_lock = threading.Lock()
+_review_locks = [threading.Lock() for _ in range(64)]
 
 
-def queue_checks(project_id: str, revision_id: str, turn_id: str | None = None) -> None:
+def _vibe_check(project_id: str, revision: str, manifest: dict, *, refresh: bool = False) -> dict:
+    with _review_locks[hash(revision) % len(_review_locks)]:
+        if not refresh and (prior := vibe_review.existing(project_id, revision)) and vibe_review.inspected(prior):
+            return prior
+        root = project_dir(project_id)
+        preview = root / "preview" / revision
+        report = vibe_review.inspect(root, manifest, _saved_spec(root,manifest), run=preview)
+        with db() as conn:
+            conn.execute(
+                """INSERT INTO workspace_artifacts(project_id,revision_id,kind,path,meta_json,created_at)
+                   SELECT project_id,id,'vibe_check','',?,? FROM workspace_revisions WHERE project_id=? AND id=?""",
+                (json_dumps(report),now_iso(),project_id,revision),
+            )
+        return report
+
+
+def _require_complete(project: dict) -> None:
+    if project["starterPreview"]:
+        raise ValueError("请先完成创作，初始模板不能作为成片")
+    if project["production"]["reason"]:
+        raise ValueError(project["production"]["reason"])
+    pid, rev = project["id"], project["currentRevision"]
+    report = _vibe_check(pid, rev, _load_manifest(pid,rev))
+    from .workspace_chat import signal_project
+    signal_project(pid)
+    if issue := vibe_review.reason(report["checks"]):
+        raise ValueError(issue)
+    if not vibe_review.inspected(report):
+        raise ValueError("整片检查未完成，请在分镜中重新检查")
+
+
+def queue_checks(project_id: str, revision_id: str, turn_id: str | None = None, *, refresh: bool = False) -> None:
     key = (project_id, revision_id)
     with _checks_lock:
         if key in _checking:
@@ -1472,7 +1711,7 @@ def queue_checks(project_id: str, revision_id: str, turn_id: str | None = None) 
 
     def run() -> None:
         try:
-            _run_checks(project_id, revision_id, turn_id)
+            _run_checks(project_id, revision_id, turn_id, refresh=refresh)
         finally:
             with _checks_lock:
                 _checking.discard(key)
@@ -1482,7 +1721,19 @@ def queue_checks(project_id: str, revision_id: str, turn_id: str | None = None) 
     threading.Thread(target=run, name=f"pmh-checks-{project_id[:8]}", daemon=True).start()
 
 
-def _run_checks(project_id: str, revision_id: str, turn_id: str | None) -> None:
+@_editable
+def recheck_storyboard(project_id: str, revision: str) -> dict:
+    row, _ = vibe_review._revision(project_id, revision)
+    queue_checks(project_id, row["id"], refresh=True)
+    return {"ok": True}
+
+
+@_editable
+def save_vibe_feedback(project_id: str, payload: dict) -> list:
+    return vibe_review.save_feedback(project_id,payload)
+
+
+def _run_checks(project_id: str, revision_id: str, turn_id: str | None, *, refresh: bool = False) -> None:
     root = project_dir(project_id)
     preview = root / "preview" / revision_id
     snap_dir = root / "artifacts" / (turn_id or revision_id) / "frames"
@@ -1496,6 +1747,9 @@ def _run_checks(project_id: str, revision_id: str, turn_id: str | None) -> None:
             )
 
     manifest = _load_manifest(project_id, revision_id)
+    with db() as conn:
+        row = conn.execute("SELECT category_id FROM workspaces WHERE id=?", (project_id,)).fetchone()
+    vibe = row and row[0] == categories.VIBE
     state = manifest.get("composition") or _composition_state(root, manifest, _saved_spec(root, manifest))
     if state["specError"]:
         record("spec_error", {"message": state["specError"]})
@@ -1508,17 +1762,34 @@ def _run_checks(project_id: str, revision_id: str, turn_id: str | None) -> None:
     record("lint", lint)
     if turn_id:
         append_turn_event(turn_id, "workspace.lint", {"message": "HyperFrames lint 完成", "ok": bool(lint.get("ok"))})
+    report = {}
+    if vibe and state["durationSeconds"] and not manifest.get("sampleDraft") and (
+        not state["specError"] or refresh
+    ):
+        report = _vibe_check(project_id, revision_id, manifest, refresh=refresh)
+        if turn_id:
+            issue = vibe_review.reason(report["checks"])
+            append_turn_event(turn_id, "workspace.vibe_check", {
+                "message": issue or f"分镜检查 · {len(report['checks'])} 处可复查",
+            })
     try:
         snap_dir.mkdir(parents=True, exist_ok=True)
         # Sample inside the timeline, avoiding the blank first and last fade frames.
-        duration = state["durationSeconds"] or 0
+        duration = manifest.get("sampleSeconds") or state["durationSeconds"] or 0
         samples = [round(duration * (i + 0.5) / 4, 3) for i in range(4)] if duration > 0 else None
+        samples = report.get("points") or samples
+        if vibe:
+            snap_dir = snap_dir / uuid.uuid4().hex[:12]
+            snap_dir.mkdir(parents=True)
         result = hyperframes_worker.snapshot(preview, snap_dir, at=samples, frames=4)
-        images = sorted(snap_dir.glob("*.png"))
+        images = sorted(snap_dir.glob("*.png"),key=lambda p: re.sub(r"\d+", lambda m: m[0].zfill(12), p.name))
         if not result.get("ok") or not images:
             raise RuntimeError((result.get("stderr") or result.get("stdout") or "未生成关键帧")[-700:])
-        for image in images:
-            record("keyframe", {"name": image.name}, str(image))
+        for i, image in enumerate(images):
+            meta = {"name": image.name}
+            if samples and len(images) == len(samples):
+                meta["time"] = samples[i]
+            record("keyframe", meta, str(image))
         if turn_id:
             append_turn_event(turn_id, "workspace.keyframes", {"message": "已生成关键帧"})
     except Exception as exc:
@@ -1647,7 +1918,24 @@ def latest_render(project_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def _watch_render(project_id: str, render_id: str, sidecar_job_id: str, expected: dict) -> None:
+def _record_vibe_check(render: dict, output: Path, probe: dict) -> None:
+    """Run after the MP4 is available. An advisory check cannot invalidate a render."""
+    from .workspace_chat import signal_project
+    try:
+        report = inspect_vibe_video(output, probe)
+    except (MediaError, OSError, subprocess.SubprocessError, ValueError):
+        report = {"error": "视听检查未完成"}
+    with db() as conn:
+        conn.execute(
+            """INSERT INTO workspace_artifacts(project_id, revision_id, kind, path, meta_json, created_at)
+               SELECT project_id, revision_id, 'av_check', '', ?, ? FROM workspace_renders
+               WHERE id=? AND status='succeeded'""",
+            (json_dumps({"renderId": render["id"], **report}), now_iso(), render["id"]),
+        )
+    signal_project(render["project_id"])
+
+
+def _watch_render(project_id: str, render_id: str, sidecar_job_id: str, expected: dict, category_id: str) -> None:
     failures = 0
     while True:
         time.sleep(0.6)
@@ -1686,7 +1974,7 @@ def _watch_render(project_id: str, render_id: str, sidecar_job_id: str, expected
             try:
                 probe = probe_video(output)
                 try:
-                    video_specs.validate(expected, probe, output=True)
+                    video_specs.validate(expected, probe, output=True, auto_min=categories.auto_min_seconds(category_id))
                 except ValueError as exc:
                     _update_render(render_id, status="failed", stage="spec_error", progress=1,
                                    message="成片规格校验失败", error=f"成片规格不符，{exc}",
@@ -1721,6 +2009,9 @@ def _watch_render(project_id: str, render_id: str, sidecar_job_id: str, expected
                     )
             except Exception as exc:
                 _update_render(render_id, status="failed", stage="failed", progress=1, message="登记成片失败", error=str(exc)[:1000], finished_at=now_iso())
+                return
+            if category_id == categories.VIBE and record["kind"] == "final":
+                _record_vibe_check(record, output, probe)
             return
         _update_render(
             render_id,
@@ -1734,7 +2025,7 @@ def _watch_render(project_id: str, render_id: str, sidecar_job_id: str, expected
         return
 
 
-@_serialized
+@_editable
 def start_workspace_render(
     project_id: str,
     *,
@@ -1749,12 +2040,9 @@ def start_workspace_render(
         raise KeyError(project_id)
     if workspace["running"]:
         raise ValueError("请等待本轮完成后再渲染")
-    with db() as conn:
-        active = conn.execute(
-            "SELECT id FROM workspace_renders WHERE project_id=? AND status IN ('queued','running') LIMIT 1",
-            (project_id,),
-        ).fetchone()
-    if active:
+    if workspace["sampleSeconds"]:
+        raise ValueError("请先确认样片并完成整片，再渲染")
+    if _has_active_render(project_id):
         raise ValueError("当前项目已有渲染任务正在运行")
     revision_id = workspace["currentRevision"]
     if not revision_id:
@@ -1763,9 +2051,12 @@ def start_workspace_render(
         raise ValueError(workspace["specError"] + "。请先让 Agent 调整工程或修改视频规格")
     if workspace["durationPending"]:
         raise ValueError("智能时长尚未确定，请先让 Agent 按创作目标完成视频")
+    if workspace["categoryId"] == categories.VIBE:
+        _require_complete(workspace)
     # Freeze this revision's resolved duration, even if the user starts a later turn
     # or restores a different version while the render is running.
     expected = {**workspace["videoSpec"], "durationSeconds": workspace["durationSeconds"]}
+    auto_min = categories.auto_min_seconds(workspace["categoryId"])
     if fps is not None and fps != expected["fps"]:
         raise ValueError("渲染帧率与项目不符，请在视频规格中修改")
     fps = expected["fps"]
@@ -1784,7 +2075,7 @@ def start_workspace_render(
     try:
         for source in (root / "workspace", preview):
             actual = video_specs.composition(source / "index.html", legacy="videoSpec" not in manifest)
-            video_specs.validate(expected, actual)
+            video_specs.validate(expected, actual, auto_min=auto_min)
     except ValueError as exc:
         raise ValueError(f"待渲染版本的工程规格不符，{exc}") from exc
     merged_variables = _read_json_file(preview / "variables.json", {})
@@ -1829,7 +2120,7 @@ def start_workspace_render(
     )
     thread = threading.Thread(
         target=_watch_render,
-        args=(project_id, render_id, str(job.get("id") or ""), expected),
+        args=(project_id, render_id, str(job.get("id") or ""), expected, workspace["categoryId"]),
         name=f"pmh-render-watch-{render_id[:8]}",
         daemon=True,
     )
@@ -1997,8 +2288,6 @@ def _validate_credits(project_id: str, credits: dict[str, Any]) -> dict[str, Any
         bgm = get_background_music(entry["id"])
         if not bgm:
             raise ValueError(f"credits.json 引用了不存在的背景音乐：{entry['id']}")
-        if bgm.get("libraryStatus") != "active" and bgm.get("origin") != "generated":
-            raise ValueError(f"背景音乐尚未入库 · {bgm['title']}")
         resolved["bgm"].append(
             {
                 "id": bgm["id"],
@@ -2210,7 +2499,7 @@ def _update_work_video(
     return result
 
 
-@_serialized
+@_editable
 def approve_workspace(
     project_id: str,
     *,
@@ -2275,6 +2564,11 @@ def approve_workspace(
             previous = get_work(review["workId"])
             if previous:
                 return {"review": review, "work": previous, "workspace": workspace, "updatedExistingWork": True}
+        if workspace["specError"]:
+            raise ValueError(workspace["specError"])
+        if workspace["categoryId"] == categories.VIBE:
+            if workspace["sampleSeconds"] or workspace["production"]["reason"]:
+                raise ValueError(workspace["production"]["reason"] or "请先完成整片")
         resolved_credits = _validate_credits(project_id, credits)
         clean_title = (title or "").strip() or workspace["title"]
         clean_tags = list(dict.fromkeys([*(tags or []), "动效工作台", "HyperFrames"]))
@@ -2417,11 +2711,14 @@ def recover_workspace_reviews() -> dict[str, int]:
 # ---------------------------------------------------------------------------
 
 
-def skill_install_status() -> dict[str, Any]:
-    targets = [
-        Path.home() / ".tcodex" / "skills" / "personal-motion-hub",
+def _skill_targets() -> tuple[Path, Path]:
+    return (
+        Path.home() / f".{codex_cli_name()}" / "skills" / "personal-motion-hub",
         Path.home() / ".agents" / "skills" / "personal-motion-hub",
-    ]
+    )
+
+
+def skill_install_status() -> dict[str, Any]:
     source = ROOT / "skills" / "personal-motion-hub" / "SKILL.md"
     return {
         "source": str(source),
@@ -2430,7 +2727,7 @@ def skill_install_status() -> dict[str, Any]:
             {"path": str(target), "installed": (target / "SKILL.md").is_file(),
              "current": source.is_file() and (target / "SKILL.md").is_file()
              and source.read_bytes() == (target / "SKILL.md").read_bytes()}
-            for target in targets
+            for target in _skill_targets()
         ],
     }
 
@@ -2440,10 +2737,7 @@ def install_skill() -> dict[str, Any]:
     if not (source_dir / "SKILL.md").is_file():
         raise RuntimeError("缺少 personal-motion-hub skill 文件")
     installed: list[str] = []
-    for target in (
-        Path.home() / ".tcodex" / "skills" / "personal-motion-hub",
-        Path.home() / ".agents" / "skills" / "personal-motion-hub",
-    ):
+    for target in _skill_targets():
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.resolve() != source_dir.resolve():
             if target.is_symlink():

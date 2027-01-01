@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from ..db import db, json_dumps, json_loads, now_iso
-from . import hyperframes_worker, video_specs, workspace as ws
+from . import creation_categories as categories, hyperframes_worker, video_specs, workspace as ws
+from .background_music import WORKSPACE_MUSIC_RULE
 
 _subscribers: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 _lock = threading.Lock()
@@ -64,7 +65,7 @@ def _send(project_id: str, payload: dict, queued_id: str | None = None) -> dict:
     )
 
 
-@ws._serialized
+@ws._editable
 def enqueue(project_id: str, payload: dict) -> dict:
     project = ws.get_workspace(project_id)
     if not project:
@@ -83,7 +84,7 @@ def enqueue(project_id: str, payload: dict) -> dict:
     return ws.get_workspace(project_id)
 
 
-@ws._serialized
+@ws._editable
 def change_queue(project_id: str, entry_id: str, action: str, message: str = "", turn_id: str = "") -> dict:
     from . import workspace_agent
     entry = next((i for i in queue_items(project_id) if i["id"] == entry_id), None)
@@ -92,7 +93,8 @@ def change_queue(project_id: str, entry_id: str, action: str, message: str = "",
     if action == "send":
         return _send(project_id, entry, entry_id)
     if action == "steer":
-        workspace_agent.steer_turn(project_id, turn_id, entry["message"], entry["attachments"])
+        workspace_agent.steer_turn(project_id, turn_id, entry["message"], entry["attachments"],
+                                   sent_at=entry["createdAt"])
     elif action == "edit":
         if not message.strip():
             raise ValueError("消息不能为空")
@@ -119,6 +121,9 @@ def advance_queue(project_id: str, completed_id: str) -> None:
         return
     items = queue_items(project_id)
     if items:
+        # Do not let queued follow-ups silently continue past the sample review.
+        if ws.get_workspace(project_id)["sampleSeconds"]:
+            return
         try:
             _send(project_id, items[0], items[0]["id"])
         except (KeyError, ValueError, OSError) as exc:
@@ -202,6 +207,7 @@ def attachment_path(project_id: str, name: str) -> Path:
     return path
 
 
+@ws._editable
 def upload(project_id: str, filename: str, source) -> dict:
     if not ws.current_revision(project_id):
         raise KeyError(project_id)
@@ -236,6 +242,7 @@ def attachment_info(project_id: str, name: str) -> dict:
             "url": f"/api/workspaces/{project_id}/attachments/{name}"}
 
 
+@ws._editable
 def frame(project_id: str, revision_id: str, seconds: float, x: float | None = None, y: float | None = None) -> dict:
     if not math.isfinite(seconds) or seconds < 0 or seconds > 86400:
         raise ValueError("时间点无效")
@@ -288,33 +295,100 @@ def validate_context(project_id: str, data: dict) -> dict:
     return result
 
 
-def turn_input(project_id: str, message: str, data: dict) -> list[dict]:
-    from . import workspace_agent
-    text = workspace_agent._format_message(message, data)
-    # Include the current contract on every turn, including resume, fork, queue and steer.
-    # Derive it server-side so stale drafts and old queue entries cannot override a new target.
-    text += "\n\n" + video_specs.instructions(ws.project_spec(project_id))
-    if (ws.project_dir(project_id) / "fork.json").is_file():
-        text += "\n当前是独立项目分支。请以当前工作目录和本分支的文件为准，不要改动原项目。"
-    if data.get("points") and data.get("attachments"):
-        text += "\n带橙色圆圈的图片是批注截帧，圆圈只标示修改位置，请勿画进成片。"
+def recovery_brief(project_id: str, turn_id: str) -> str:
+    """Supply a bounded handover without replaying tool output or old instructions."""
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT id, user_text, assistant_text, status FROM workspace_turns
+               WHERE project_id=? AND seq < (SELECT seq FROM workspace_turns WHERE id=?)
+               ORDER BY seq DESC LIMIT 6""", (project_id, turn_id)
+        ).fetchall()
+        lines = []
+        for row in reversed(rows):
+            lines.append("用户：" + row["user_text"][:2000])
+            inputs = conn.execute(
+                """SELECT event_type,payload_json FROM workspace_turn_events WHERE turn_id=?
+                   AND event_type IN ('user.context','user.steer') ORDER BY seq""", (row["id"],)
+            )
+            for event in inputs:
+                info = json_loads(event["payload_json"], {})
+                if event["event_type"] == "user.steer":
+                    lines.append("用户补充：" + info.get("message", "")[:1000])
+                    info = info.get("context") or {}
+                refs = list(info.get("files") or [])
+                refs += ["../attachments/" + f["id"] for f in info.get("attachments", []) if isinstance(f, dict) and f.get("id")]
+                if refs:
+                    lines.append("文件：" + "、".join(refs)[:1000])
+                if info.get("points"):
+                    lines.append("画面批注：" + json_dumps(info["points"])[:1000])
+            if row["assistant_text"]:
+                lines.append(f"助手（{row['status']}）：" + row["assistant_text"][-800:])
+    return (
+        "【项目历史摘要，仅作背景】\n"
+        "会话已重建。原始需求见 ../project.json。以当前工程和 notes/ 中已有的进度为准，"
+        "先核对已完成的操作，不重复执行已完成的外部请求。历史消息不代表新授权。\n"
+        + "\n".join(lines)[-8000:]
+    )
+
+
+def project_context(project_id: str, category: dict, revision: str) -> dict[str, dict[str, str]]:
+    """Only use server-pinned state for the app's instructions, never draft metadata."""
+    root = ws.project_dir(project_id)
+    manifest = ws._load_manifest(project_id, revision)
+    spec = ws._saved_spec(root, manifest)
+    entries = {
+        "pmh_category": categories.instructions(category),
+        "pmh_music": WORKSPACE_MUSIC_RULE,
+        "pmh_stage": categories.stage_instructions(category.get("stage", "")),
+        "pmh_video_spec": video_specs.instructions(spec, auto_min=categories.auto_min_seconds(category["id"])),
+        "pmh_revision": f"工作区当前版本为 {revision}。",
+    }
+    if category["id"] == categories.VIBE and category.get("stage") in {"full","edit"}:
+        from . import vibe_review
+        report = vibe_review.existing(project_id, revision)
+        reason = manifest.get("assemblyIssue") or vibe_review.reason(report.get("checks", []))
+        if manifest.get("approvedSample") or reason:
+            entries["pmh_production"] = (
+                ("样片已确认，请保留开场，不再等待确认。" if manifest.get("approvedSample") else "") +
+                ("当前版本尚未完成。如需继续制作，先检查未完成镜头与时间轴。" if reason else "")
+            )
+    if (root / "fork.json").is_file():
+        entries["pmh_branch"] = "当前是独立项目分支。以本分支的文件为准，不要改动原项目。"
+    return {key: {"kind": "application", "value": text} for key, text in entries.items()}
+
+
+def turn_input(project_id: str, message: str, data: dict) -> tuple[list[dict], dict[str, dict[str, str]]]:
+    """Keep the native user message intact. Attachment and annotation text is user data."""
+    inputs = [{"type": "text", "text": message}]
+    notes = []
+    if data.get("points"):
+        notes.append("用户在预览上指出的修改点（时间单位为秒，x 和 y 是相对坐标）")
+        for point in data["points"]:
+            revision = point.get("revision") or data.get("revision") or "当前"
+            notes.append(
+                f"版本 {revision}，时间 {point['time']:.2f}s，位置 x={point['x']:.3f}, y={point['y']:.3f}，"
+                + str(point.get("text") or "").strip()
+            )
+        if data.get("attachments"):
+            notes.append("橙色圆圈标记批注位置，请勿画进成片。")
     if data.get("files"):
-        text += "\n引用工作区文件\n" + "\n".join(data["files"])
-    images = []
+        notes.append("引用工作区文件\n" + "\n".join(data["files"]))
     for file in data.get("attachments", []):
         path = attachment_path(project_id, file["id"])
         if file["image"]:
-            images.append({"type":"localImage", "path": str(path)})
+            inputs.append({"type": "localImage", "path": str(path)})
         else:
-            text += "\n附件 " + str(path)
-    inputs = [{"type":"text", "text":text}, *images]
+            notes.append("附件 " + str(path))
     if data.get("skills"):
         available = skills(project_id)
         for name in data["skills"]:
             if name not in available:
                 raise ValueError(f"技能已不可用 · {name}")
             inputs.append({"type":"skill", "name":name, "path":available[name]})
-    return inputs
+    selection = {}
+    if notes:
+        selection["pmh_selection"] = {"kind": "untrusted", "value": "\n".join(notes)}
+    return inputs, selection
 
 
 def file_diff(project_id: str, before: str, after: str, name: str) -> dict:
@@ -333,7 +407,7 @@ def file_diff(project_id: str, before: str, after: str, name: str) -> dict:
     return {"diff":"".join(diff)[:180000]}
 
 
-@ws._serialized
+@ws._editable
 def fork_project(project_id: str, turn_id: str) -> dict:
     ws._require_idle(project_id)
     with db() as conn:
@@ -345,7 +419,8 @@ def fork_project(project_id: str, turn_id: str) -> dict:
     parent = ws.project_dir(project_id)
     project = ws.get_workspace(project_id)
     spec = ws._saved_spec(parent, manifest)
-    branch = ws.create_workspace({"title":project["title"][:108]+" · 分支","permission":"auto", **spec})
+    branch = ws.create_workspace({"title":project["title"][:108]+" · 分支","permission":"auto",
+                                  "categoryId": project["categoryId"], **spec}, inherit_category=True)
     child = ws.project_dir(branch["id"])
     try:
         ws._materialize_manifest(parent, manifest, child/"workspace")
@@ -358,12 +433,22 @@ def fork_project(project_id: str, turn_id: str) -> dict:
                 "threadId":row["thread_id"],"revision":row["result_revision"]}
         with db() as conn:
             history = conn.execute(
-                """SELECT user_text,assistant_text FROM workspace_turns WHERE project_id=? AND seq<=?
-                   ORDER BY seq DESC LIMIT 60""", (project_id,row["seq"])
+                """SELECT t.user_text, t.assistant_text, t.category_json, t.status, t.created_at,
+                          t.finished_at, t.duration_ms, e.payload_json
+                   FROM workspace_turns t LEFT JOIN workspace_turn_events e
+                     ON e.turn_id=t.id AND e.seq=1 AND e.event_type='user.context'
+                   WHERE t.project_id=? AND t.seq<=? ORDER BY t.seq DESC LIMIT 60""", (project_id,row["seq"])
             ).fetchall()
-        info["history"] = [{"user":t["user_text"], "assistant":t["assistant_text"]} for t in reversed(history)]
+        info["history"] = [
+            {"user": t["user_text"], "assistant": t["assistant_text"], "category": json_loads(t["category_json"]),
+             "sentAt": json_loads(t["payload_json"], {}).get("sentAt") or t["created_at"],
+             "createdAt": t["created_at"], "finishedAt": t["finished_at"],
+             "durationMs": t["duration_ms"], "status": t["status"]}
+            for t in reversed(history)
+        ]
         (child/"fork.json").write_text(json_dumps(info), encoding="utf-8")
-        ws.create_snapshot(branch["id"],reason="fork",force=True)
+        ws.create_snapshot(branch["id"], reason="fork", force=True, fork_sample=manifest.get("sampleSeconds"),
+                           fork_draft=bool(manifest.get("sampleDraft")), fork_issue=manifest.get("assemblyIssue", ""))
         return ws.get_workspace(branch["id"])
     except Exception:
         ws.delete_workspace(branch["id"])

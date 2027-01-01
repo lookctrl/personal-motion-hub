@@ -1,0 +1,238 @@
+.output-files {
+  container-type: inline-size;
+}
+.output-files .ws-line {
+  justify-content: start;
+  gap: 6px;
+}
+.output-files .category-pills > button {
+  padding-inline: 12px;
+}
+.output-files input[type="search"] {
+  width: 100%;
+  padding-inline: 13px;
+  border-radius: 999px;
+  background: var(--surface);
+}
+.output-files .output-live {
+  color: var(--green);
+  margin-left: 4px;
+}
+.output-renders .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.output-check,
+.output-renders .ws-muted {
+  display: block;
+  margin-top: 8px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.output-check summary {
+  cursor: pointer;
+}
+.output-check a {
+  display: block;
+  width: fit-content;
+  color: var(--blue);
+  padding-top: 6px;
+}
+.output-check a:hover {
+  text-decoration: underline;
+}
+.output-render,
+.output-open,
+.output-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--ink);
+}
+.output-render {
+  gap: 12px;
+  flex: 1;
+}
+.output-render img {
+  width: min(35%, 122px);
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: var(--surface-3);
+  border-radius: 8px;
+}
+.output-render strong {
+  font-weight: 620;
+}
+.output-render small {
+  margin-top: 4px;
+}
+.output-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.output-row {
+  gap: 2px;
+  padding: 4px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.output-row:last-child {
+  border: 0;
+}
+.output-open {
+  flex: 1;
+  gap: 10px;
+  padding: 5px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  line-height: 1.45;
+}
+.output-open > svg {
+  flex: none;
+  color: var(--ink-2);
+  margin-inline: 5px;
+}
+.output-open img {
+  width: 44px;
+  aspect-ratio: 4 / 3;
+  border-radius: 5px;
+  object-fit: cover;
+  background: var(--surface);
+}
+.output-open span,
+.output-render span {
+  min-width: 0;
+}
+.output-open strong,
+.output-open small,
+.output-preview header strong {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.output-open strong {
+  font-weight: 540;
+  font-size: 13px;
+}
+.output-open small {
+  margin-top: 1px;
+}
+.output-row > small {
+  margin-inline: 6px;
+  white-space: nowrap;
+}
+.output-row .chat-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+}
+.output-more {
+  border: 0;
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink-2);
+  background: var(--surface-hover);
+}
+.output-open:hover strong,
+.output-render:hover strong,
+.output-more:hover,
+.output-files .chat-icon[aria-expanded="true"] {
+  color: var(--orange-strong);
+}
+.output-files :is(button, a):focus-visible,
+.output-preview :is(button, a):focus-visible,
+.output-renders a:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+.output-preview.ws-dialog[open] {
+  margin: auto;
+  width: min(1000px, 94vw);
+  padding: 0;
+  gap: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+.output-preview header {
+  padding: 10px 14px 10px 20px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: nowrap;
+}
+.output-preview header strong {
+  flex: 1;
+}
+.output-preview header :is(a, button) {
+  flex-shrink: 0;
+}
+.output-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.output-content > :is(iframe, video, img) {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  max-height: 76dvh;
+  object-fit: contain;
+}
+.output-content iframe {
+  height: 74dvh;
+  background: var(--surface-2);
+}
+.output-preview.ws-dialog video {
+  max-height: 76dvh;
+  border-radius: 0;
+}
+.output-content audio {
+  display: block;
+  margin: 30px auto;
+  width: min(92%, 560px);
+}
+.output-content > :is(.chat-md, pre, small) {
+  max-width: 100%;
+  padding: clamp(16px, 3vw, 32px);
+  margin: 0;
+}
+.output-content > pre {
+  font-size: 13px;
+  max-height: none;
+  line-height: 1.65;
+}
+.output-content .chat-md {
+  line-height: 1.8;
+  font-size: 14px;
+}
+.output-content .chat-md :is(h2, h3) {
+  margin-top: 1.3em;
+}
+@container (max-width: 370px) {
+  .output-files .category-pills > button {
+    padding-inline: 9px;
+  }
+  .output-row > small {
+    margin-inline: 2px;
+  }
+}
+@container (max-width: 270px) {
+  .output-row > small {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .output-preview[open],
+  .output-list {
+    animation: studio-enter 0.25s cubic-bezier(0.18, 0.82, 0.21, 1) backwards;
+  }
+  .output-open strong, .output-more, .output-render strong {
+    transition: color 150ms ease;
+  }
+}

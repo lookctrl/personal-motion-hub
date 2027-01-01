@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, History, LoaderCircle, Search, SquarePen, X } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { api } from "../api";
+import { api, notifyDataChanged } from "../api";
 import type { ConversationItem } from "../types";
 import { relativeTime, useDebounced } from "../utils";
+import { MotionNavPill } from "./MotionNavPill";
+import { useToast } from "./Toast";
+
+const views = [
+  { value: "recent", label: "最近", content: "最近" },
+  { value: "archived", label: "已归档", content: "已归档" },
+] as const;
+const pageSize = 30;
 
 function stateOf(p: ConversationItem) {
-  if (p.archived) return "归档";
+  if (p.kind === "studio") return "旧版只读";
+  if (p.archived) return "";
   if (p.pending) return "等待回复";
   if (p.running) return "运行中";
   if (p.rendering) return "渲染中";
@@ -16,16 +25,31 @@ function stateOf(p: ConversationItem) {
   return "";
 }
 
+function archiveBlocker(p: ConversationItem) {
+  if (p.pending) return "请先处理等待回复的请求";
+  if (p.running) return "请先等待当前回合结束或停止本轮";
+  if (p.rendering) return "请等待渲染结束后再归档";
+  if (p.queuedCount) return "请先处理排队消息";
+  return "";
+}
+
 export function WorkspaceActions({
   current,
+  currentArchived = false,
   onNew,
   busy = false,
 }: {
   current?: string;
+  currentArchived?: boolean;
   onNew?: () => void;
   busy?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState<(typeof views)[number]["value"]>("recent");
+  const archived = view === "archived";
+  const [changing, setChanging] = useState("");
+  const [notice, setNotice] = useState("");
+  const [version, refresh] = useState(0);
   const [text, setText] = useState("");
   const query = useDebounced(text.trim(), 150);
   const [items, setItems] = useState<ConversationItem[]>([]);
@@ -36,14 +60,43 @@ export function WorkspaceActions({
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const navigate = useNavigate();
+  const { toast } = useToast();
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 2500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  async function toggleArchive(item: ConversationItem) {
+    if (changing || item.kind !== "workspace" || archiveBlocker(item)) return;
+    setChanging(item.id);
+    setNotice("");
+    try {
+      await api.workspaces.update(item.id, { archived: !item.archived });
+      setNotice(item.archived ? "已恢复" : "已归档");
+      notifyDataChanged();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "操作失败", "error");
+    } finally {
+      setChanging("");
+      refresh((v) => v + 1);
+    }
+  }
+  useEffect(() => {
+    if (open) setLoading(true);
+  }, [open, query, page, archived]);
   useEffect(() => {
     if (!open) return;
     let alive = true,
       timer = 0;
     const load = async () => {
       try {
-        const data = await api.workspaces.history(query, page * 30, 30);
+        const data = await api.workspaces.history(query, page * pageSize, pageSize, archived);
         if (alive) {
+          if (page && page * pageSize >= data.total) {
+            setPage(Math.max(0, Math.ceil(data.total / pageSize) - 1));
+            return;
+          }
           setItems(data.items);
           setTotal(data.total);
           setError("");
@@ -57,7 +110,6 @@ export function WorkspaceActions({
         }
       }
     };
-    setLoading(true);
     void load();
     const dismiss = (e: PointerEvent) => {
       if (!container.current?.contains(e.target as Node)) setOpen(false);
@@ -76,7 +128,7 @@ export function WorkspaceActions({
       window.removeEventListener("pointerdown", dismiss);
       window.removeEventListener("keydown", key);
     };
-  }, [open, query, page]);
+  }, [open, query, page, archived, version]);
   return (
     <div className="work-actions" ref={container}>
       <button
@@ -97,6 +149,8 @@ export function WorkspaceActions({
         aria-expanded={open}
         onClick={() => {
           if (!open) {
+            setView(currentArchived ? "archived" : "recent");
+            setNotice("");
             setText("");
             setPage(0);
           }
@@ -109,11 +163,21 @@ export function WorkspaceActions({
       {open && (
         <section className="work-history" aria-label="对话历史">
           <div className="history-find">
+            <MotionNavPill
+              items={views}
+              className="category-pills history-tabs"
+              ariaLabel="对话状态"
+              value={view}
+              onChange={(next) => {
+                setView(next);
+                setPage(0);
+              }}
+            />
             <Search size={16} />
             <input
-              autoFocus
+              autoFocus={window.matchMedia("(pointer: fine)").matches}
               maxLength={200}
-              placeholder="搜索标题或对话"
+              placeholder="搜索对话"
               aria-label="搜索历史"
               value={text}
               onChange={(e) => {
@@ -131,33 +195,44 @@ export function WorkspaceActions({
             ) : loading ? (
               <p>加载中…</p>
             ) : items.length === 0 ? (
-              <p>{query ? "没有匹配的对话" : "暂无对话"}</p>
+              <p>{query ? "没有匹配的对话" : archived ? "暂无已归档对话" : "暂无对话"}</p>
             ) : (
               items.map((p) => {
                 const state = stateOf(p);
+                const blocker = archiveBlocker(p);
+                const action = p.archived ? "恢复" : "归档";
+                const href = p.kind === "studio" ? "/studio?archive=" : "/studio?project=";
                 return (
-                  <Link
-                    key={p.id}
-                    to={p.archived ? "/studio?archive=" + p.id : "/studio?project=" + p.id}
-                    className={p.id === current ? "selected" : ""}
-                    onClick={() => setOpen(false)}
-                  >
-                    <div>
-                      <strong>{p.title}</strong>
-                      {p.lastMessage && p.lastMessage !== p.title && <small>{p.lastMessage}</small>}
-                    </div>
-                    {state ? (
-                      <span className={p.pending ? "waiting" : p.running || p.rendering ? "running" : ""}>
-                        {!p.pending && (p.running || p.rendering) && (
-                          <LoaderCircle size={12} className="spin" />
-                        )}
-                        {state}
-                      </span>
-                    ) : (
-                      <small>{relativeTime(p.updatedAt)}</small>
+                  <div key={p.kind + p.id} className={"history-item" + (p.id === current ? " selected" : "")}>
+                    <Link to={href + encodeURIComponent(p.id)} onClick={() => setOpen(false)}>
+                      <div>
+                        <strong title={p.title}>{p.title}</strong>
+                        {p.lastMessage && p.lastMessage !== p.title && <small>{p.lastMessage}</small>}
+                      </div>
+                      {state ? (
+                        <span className={p.pending ? "waiting" : p.running || p.rendering ? "running" : ""}>
+                          {!p.pending && (p.running || p.rendering) && (
+                            <LoaderCircle size={12} className="spin" />
+                          )}
+                          {state}
+                        </span>
+                      ) : (
+                        <small>{relativeTime(p.updatedAt)}</small>
+                      )}
+                      {p.id === current && <Check size={14} />}
+                    </Link>
+                    {p.kind === "workspace" && (
+                      <button
+                        className="history-action"
+                        disabled={!!changing || !!blocker || (busy && (!current || current === p.id))}
+                        title={blocker || action + "对话"}
+                        aria-label={action + "对话「" + p.title + "」"}
+                        onClick={() => void toggleArchive(p)}
+                      >
+                        {changing === p.id ? <LoaderCircle size={14} className="spin" /> : action}
+                      </button>
                     )}
-                    {p.id === current && <Check size={14} />}
-                  </Link>
+                  </div>
                 );
               })
             )}
@@ -167,17 +242,18 @@ export function WorkspaceActions({
               旧项目归档
             </Link>
             <span className="ws-spacer" />
-            {total > 30 && (
+            <span role="status">{notice}</span>
+            {total > pageSize && (
               <>
                 <button className="chat-icon" disabled={!page} onClick={() => setPage(page - 1)}>
                   上一页
                 </button>
                 <small>
-                  {page + 1} / {Math.ceil(total / 30)}
+                  {page + 1} / {Math.ceil(total / pageSize)}
                 </small>
                 <button
                   className="chat-icon"
-                  disabled={(page + 1) * 30 >= total}
+                  disabled={(page + 1) * pageSize >= total}
                   onClick={() => setPage(page + 1)}
                 >
                   下一页

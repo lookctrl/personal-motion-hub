@@ -1,0 +1,86 @@
+{
+  "question": "同样长的路，速度翻倍会怎样？",
+  "misconception": "两者同时出发，所以同时到达。",
+  "settings": {
+    "frames": 360,
+    "fps": 30
+  },
+  "design": {
+    "object": "两条等长刻度轨道",
+    "palette": "蓝色快，绿色慢",
+    "style": "象牙色磨砂底面，左上主光",
+    "continuity": "从左向右，共用起点和终点"
+  },
+  "openings": [
+    {
+      "name": "同一起点",
+      "question": "谁先到？",
+      "action": "两球从同一线出发",
+      "proof": "快球到站，慢球在中点",
+      "selected": true
+    },
+    {
+      "name": "终点倒放",
+      "question": "它为何还在半路？",
+      "action": "从终点回看两条轨迹",
+      "proof": "同样一秒，距离相差一倍"
+    },
+    {
+      "name": "观察刻度",
+      "question": "一个刻度要多久？",
+      "action": "放大标尺再拉远",
+      "proof": "每走一格的时间不同"
+    }
+  ],
+  "claims": [
+    {
+      "id": "travel",
+      "statement": "等路程、匀速，速度翻倍后用时减半",
+      "scope": "匀速模型",
+      "source": "假设路程 10 米，速度 2 米每秒。时间 = 路程 ÷ 速度。",
+      "counterexample": "路程不同时不能直接比较。",
+      "test": {
+        "op": "divide",
+        "a": 10,
+        "b": 2,
+        "expected": 5
+      }
+    }
+  ],
+  "shots": [
+    {
+      "id": "race",
+      "startInclusive": 0,
+      "endExclusive": 180,
+      "caption": "跑同样远，谁先到？",
+      "name": "同时出发",
+      "action": "在两条等长轨道上匀速运动",
+      "audio": "共同起跑，蓝球先到",
+      "audioFrame": 150,
+      "clipId": "race",
+      "claimId": "travel",
+      "difficult": true,
+      "check": {
+        "frame": 150,
+        "expect": "蓝球到终点，绿球在一半"
+      }
+    },
+    {
+      "id": "finish",
+      "startInclusive": 180,
+      "endExclusive": 360,
+      "name": "量出时间",
+      "caption": "速度翻倍，用时减半",
+      "point": "比较时间",
+      "audio": "第二声落在慢球到达时",
+      "audioFrame": 300,
+      "action": "绿球到站，两条时间尺并排",
+      "clipId": "finish",
+      "claimId": "travel",
+      "check": {
+        "frame": 330,
+        "expect": "两组用时分别为 5 秒和 10 秒"
+      }
+    }
+  ]
+}

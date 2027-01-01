@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from .config import DB_PATH, ensure_dirs
+from .config import DB_PATH, VIBE_PROMPT_VERSION, ensure_dirs
 
 
 def now_iso() -> str:
@@ -351,6 +351,9 @@ CREATE TABLE IF NOT EXISTS background_music (
     library_status TEXT NOT NULL DEFAULT 'active',
     tags_json TEXT NOT NULL DEFAULT '[]',
     notes TEXT NOT NULL DEFAULT '',
+    analysis_json TEXT NOT NULL DEFAULT '{}',
+    analysis_updated_at TEXT,
+    analysis_analyzer_version INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -505,11 +508,20 @@ CREATE TABLE IF NOT EXISTS studio_artifacts (
 CREATE INDEX IF NOT EXISTS idx_studio_artifacts_conversation ON studio_artifacts(conversation_id, kind, revision DESC);
 
 -- Workspace-based HyperFrames projects (the new motion workbench).
+CREATE TABLE IF NOT EXISTS workspace_categories (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    archived INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     user_text TEXT NOT NULL DEFAULT '',
     reference_mode TEXT NOT NULL DEFAULT 'none',
+    category_id TEXT NOT NULL DEFAULT 'general',
     status TEXT NOT NULL DEFAULT 'active',
     current_revision TEXT NOT NULL DEFAULT '',
     thread_id TEXT NOT NULL DEFAULT '',
@@ -544,6 +556,7 @@ CREATE TABLE IF NOT EXISTS workspace_turns (
     permission TEXT NOT NULL DEFAULT 'auto',
     model_id TEXT NOT NULL DEFAULT '',
     base_revision TEXT,
+    category_json TEXT,
     result_revision TEXT,
     assistant_text TEXT NOT NULL DEFAULT '',
     error TEXT,
@@ -553,6 +566,7 @@ CREATE TABLE IF NOT EXISTS workspace_turns (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     finished_at TEXT,
+    duration_ms INTEGER,
     UNIQUE(project_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_workspace_turns_project ON workspace_turns(project_id, seq DESC);
@@ -671,6 +685,16 @@ CREATE TABLE IF NOT EXISTS workspace_artifacts (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_workspace_artifacts_project ON workspace_artifacts(project_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_feedback (
+    project_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    revision_id TEXT NOT NULL REFERENCES workspace_revisions(id) ON DELETE CASCADE,
+    platform TEXT NOT NULL,
+    period TEXT NOT NULL,
+    metrics_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, revision_id, platform, period)
+);
 """
 
 MOTION_EXTRA_COLUMNS: dict[str, str] = {
@@ -692,6 +716,14 @@ MOTION_EXTRA_COLUMNS: dict[str, str] = {
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Additive migrations for databases created before a column existed."""
+    if not any(r["name"] == "category_id" for r in conn.execute("PRAGMA table_info(workspaces)")):
+        conn.execute("ALTER TABLE workspaces ADD COLUMN category_id TEXT NOT NULL DEFAULT 'general'")
+    turn_columns = {r["name"] for r in conn.execute("PRAGMA table_info(workspace_turns)")}
+    if "category_json" not in turn_columns:
+        conn.execute("ALTER TABLE workspace_turns ADD COLUMN category_json TEXT")
+    if "duration_ms" not in turn_columns:
+        conn.execute("ALTER TABLE workspace_turns ADD COLUMN duration_ms INTEGER")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_workspace_category ON workspaces(category_id)")
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(motions)").fetchall()}
     for column, ddl in MOTION_EXTRA_COLUMNS.items():
         if column not in existing:
@@ -732,6 +764,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE background_music ADD COLUMN library_status TEXT NOT NULL DEFAULT 'active'"
         )
+    if bgm_columns and "analysis_json" not in bgm_columns:
+        conn.execute(
+            "ALTER TABLE background_music ADD COLUMN analysis_json TEXT NOT NULL DEFAULT '{}'"
+        )
+    if bgm_columns and "analysis_updated_at" not in bgm_columns:
+        conn.execute(
+            "ALTER TABLE background_music ADD COLUMN analysis_updated_at TEXT"
+        )
+    if bgm_columns and "analysis_analyzer_version" not in bgm_columns:
+        conn.execute(
+            "ALTER TABLE background_music ADD COLUMN analysis_analyzer_version INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def init_db() -> None:
@@ -740,6 +784,11 @@ def init_db() -> None:
     try:
         conn.executescript(SCHEMA)
         _migrate(conn)
+        conn.execute(
+            """INSERT OR IGNORE INTO workspace_categories(id, name, version) VALUES
+               ('general', '通用创作', 1), ('vibe-knowledge', 'Vibe 知识大赏', ?)""",
+            (VIBE_PROMPT_VERSION,),
+        )
         conn.commit()
     finally:
         conn.close()

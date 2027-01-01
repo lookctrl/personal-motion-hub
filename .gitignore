@@ -10,8 +10,7 @@ __pycache__/
 .npmrc
 .idea/
 .vscode/
-.codex/
-.tcodex/
+.*codex/
 *.local
 *.pem
 *.key

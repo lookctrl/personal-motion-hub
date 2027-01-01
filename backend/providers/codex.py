@@ -23,32 +23,46 @@ from .base import (
     ProviderModel,
     ProviderTurnResult,
 )
+from .config_store import codex_cli_name, codex_home_path, codex_setting
 from .schema import CREATIVE_TURN_SCHEMA
 
 
-DEFAULT_TCodex_PATHS = (
-    Path("/Applications/TCodex.app/Contents/MacOS/tcodex"),
+DEFAULT_CODEX_PATHS = (
+    Path("/Applications/Codex.app/Contents/Resources/codex"),
     Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
 )
 
 
-def _tcodex_executable(configured_path: str = "") -> Path | None:
-    configured = configured_path.strip() or os.environ.get("PMH_TCODEX_BIN", "").strip()
-    if configured:
-        path = Path(configured).expanduser()
-        if path.is_file():
+def find_codex_executable(configured_path: str = "", *, app_server: bool = False) -> Path | None:
+    """Use the selected connection when set, otherwise look for an installed Codex CLI."""
+    def executable(path: Path) -> bool:
+        return path.is_file() and os.access(path, os.X_OK)
+
+    if configured_path.strip():
+        path = Path(configured_path.strip()).expanduser()
+        return path if executable(path) else None
+    server = os.environ.get("PMH_CODEX_APP_SERVER_BIN", "").strip() if app_server else ""
+    for value in (server, codex_setting("BIN")):
+        if value and executable(path := Path(value).expanduser()):
             return path
-    discovered = shutil.which("tcodex")
-    if discovered:
-        return Path(discovered)
-    return next((path for path in DEFAULT_TCodex_PATHS if path.is_file()), None)
+    client = codex_cli_name()
+    for name in dict.fromkeys((client, "codex")):
+        discovered = shutil.which(name)
+        if discovered:
+            return Path(discovered)
+    if client != "codex":
+        app = Path("/Applications") / f"{client}.app" / "Contents/MacOS" / client
+        if executable(app):
+            return app
+    return next((path for path in DEFAULT_CODEX_PATHS if executable(path)), None)
 
 
-def _tcodex_home(config: dict[str, Any]) -> Path:
-    return Path(str(config.get("home") or os.environ.get("PMH_TCODEX_HOME", "~/.tcodex"))).expanduser()
+def codex_home_env(home: Path) -> dict[str, str]:
+    """The CLI and its app server must see the same home as model discovery."""
+    return {"CODEX_HOME": str(home), f"{codex_cli_name().upper()}_HOME": str(home)}
 
 
-def _tcodex_config(home: Path) -> dict[str, Any]:
+def _codex_config(home: Path) -> dict[str, Any]:
     path = home / "config.toml"
     if not path.is_file():
         return {}
@@ -94,8 +108,8 @@ def reasoning_efforts(raw: Any) -> tuple[str, ...] | None:
 
 
 def _models(config: dict[str, Any]) -> tuple[ProviderModel, ...]:
-    home = _tcodex_home(config)
-    runtime_config = _tcodex_config(home)
+    home = codex_home_path(config)
+    runtime_config = _codex_config(home)
     configured_default = str(
         config.get("defaultModel") or runtime_config.get("model") or ""
     ).strip()
@@ -145,7 +159,7 @@ def _models(config: dict[str, Any]) -> tuple[ProviderModel, ...]:
         add(str(item))
     for item in config.get("extraModels") or []:
         add(str(item))
-    for item in os.environ.get("PMH_TCODEX_MODELS", "").split(","):
+    for item in codex_setting("MODELS").split(","):
         add(item)
 
     if config.get("autoDiscoverModels", True):
@@ -253,18 +267,18 @@ def _extract_message(payload: dict[str, Any]) -> str | None:
     return None
 
 
-class TCodexProvider(CreativeAgentProvider):
-    def __init__(self, config: dict[str, Any] | None = None) -> None:
+class CodexProvider(CreativeAgentProvider):
+    def __init__(self, config: dict[str, Any] | None = None, *, provider_id: str = "codex") -> None:
         config = config or {}
-        executable = _tcodex_executable(str(config.get("command") or ""))
+        executable = find_codex_executable(str(config.get("command") or ""))
         models = _models(config)
         default_model = next((model.id for model in models if model.is_default), models[0].id)
         available = executable is not None
         self.executable = executable
-        self.tcodex_home = _tcodex_home(config)
+        self.codex_home = codex_home_path(config)
         self.descriptor = ProviderDescriptor(
-            id="tcodex",
-            label="TCodex CLI",
+            id=provider_id,
+            label="Codex CLI",
             provider_type="cli",
             available=available,
             authenticated=available,
@@ -272,7 +286,7 @@ class TCodexProvider(CreativeAgentProvider):
             detail=(
                 f"{executable} · 默认模型：{default_model}"
                 if available
-                else "未找到 TCodex CLI"
+                else "未找到 Codex CLI"
             ),
             models=models,
             capabilities=ProviderCapabilities(
@@ -299,7 +313,7 @@ class TCodexProvider(CreativeAgentProvider):
         cancel_event: threading.Event | None = None,
     ) -> ProviderTurnResult:
         if not self.executable:
-            raise RuntimeError("TCodex CLI 未安装或不可执行")
+            raise RuntimeError("Codex CLI 未安装或不可执行")
         prompt = (
             "你是 Personal Motion Hub 的动效创作 Agent。"
             "根据用户消息和上下文生成可审查的结构化创作方案。"
@@ -314,7 +328,7 @@ class TCodexProvider(CreativeAgentProvider):
             f"上下文：{json.dumps(context, ensure_ascii=False)}\n\n"
             f"用户本轮消息：{user_text}"
         )
-        with tempfile.TemporaryDirectory(prefix="pmh-tcodex-") as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="pmh-codex-") as temp_dir:
             schema_path = Path(temp_dir) / "schema.json"
             output_path = Path(temp_dir) / "last-message.json"
             schema_path.write_text(
@@ -382,6 +396,7 @@ class TCodexProvider(CreativeAgentProvider):
                 env={
                     **os.environ,
                     "HOME": str(Path.home()),
+                    **codex_home_env(self.codex_home),
                     "PATH": os.pathsep.join(
                         [
                             str(self.executable.parent),
@@ -405,7 +420,7 @@ class TCodexProvider(CreativeAgentProvider):
             event_seq = 0
             raw_lines: list[str] = []
             if process.stdout is None:
-                raise RuntimeError("无法读取 TCodex 输出")
+                raise RuntimeError("无法读取 Codex 输出")
             output_queue: queue.Queue[str | None] = queue.Queue()
 
             def read_output() -> None:
@@ -418,7 +433,7 @@ class TCodexProvider(CreativeAgentProvider):
 
             reader = threading.Thread(
                 target=read_output,
-                name=f"pmh-tcodex-output-{process.pid}",
+                name=f"pmh-codex-output-{process.pid}",
                 daemon=True,
             )
             reader.start()
@@ -428,7 +443,7 @@ class TCodexProvider(CreativeAgentProvider):
                         {
                             "type": "provider.status",
                             "seq": event_seq + 1,
-                            "payload": {"message": "正在停止 TCodex"},
+                            "payload": {"message": "正在停止 Codex"},
                         }
                     )
                     process.terminate()
@@ -476,12 +491,12 @@ class TCodexProvider(CreativeAgentProvider):
                 )
             code = process.wait()
             if code != 0:
-                detail = "\n".join(raw_lines[-20:]) or "TCodex 执行失败"
+                detail = "\n".join(raw_lines[-20:]) or "Codex 执行失败"
                 raise RuntimeError(detail[-2000:])
             if output_path.is_file():
                 message = output_path.read_text(encoding="utf-8").strip() or message
             if not message:
-                raise RuntimeError("TCodex 未返回最终消息")
+                raise RuntimeError("Codex 未返回最终消息")
             return ProviderTurnResult(
                 text=message,
                 provider_session_id=session_id,

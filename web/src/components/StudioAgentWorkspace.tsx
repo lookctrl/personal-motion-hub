@@ -52,7 +52,7 @@ function defaultProvider(
 ): StudioProvider | null {
   return (
     providers.find((provider) => provider.id === preferredId && provider.available) ??
-    providers.find((provider) => provider.id === "tcodex" && provider.available) ??
+    providers.find((provider) => provider.id === "codex" && provider.available) ??
     providers.find((provider) => provider.available) ??
     providers[0] ??
     null

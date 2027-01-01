@@ -269,7 +269,7 @@ def _compact_asset_context(query: str) -> dict[str, Any]:
     styles = search_styles(group="palette", limit=30)["items"]
     fonts = [item for item in search_fonts(limit=200)["items"] if item.get("bundled")][:30]
     sounds = search_sounds(scope="local", limit=30)["items"]
-    bgms = list_background_music(limit=30)["items"]
+    bgms = list_background_music(include_pending=True, limit=30)["items"]
     return {
         "motions": [
             {
@@ -338,6 +338,7 @@ def _compact_asset_context(query: str) -> dict[str, Any]:
                 "title": item["title"],
                 "artist": item["artist"],
                 "durationSeconds": item["durationSeconds"],
+                "canUseInProject": item["canUseInProject"],
                 "tags": item["tags"],
             }
             for item in bgms

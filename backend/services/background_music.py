@@ -15,10 +15,23 @@ import httpx
 
 from ..config import BGM_AUDIO_DIR, BGM_TMP_DIR
 from ..db import db, json_dumps, json_loads, now_iso
+from .music_analysis import analysis_status, analyze_audio_file, summarize_analysis
 
 
 AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus", ".webm"}
 MAX_AUDIO_BYTES = 80 * 1024 * 1024
+WORKSPACE_MUSIC_RULE = (
+    "工作台背景音乐库中的所有曲目均可直接用于本项目，包括待入库的生成音乐。"
+    "优先采用用户指定曲目，否则按内容、标签与曲库已有分析从库中选曲。"
+    "使用某首曲目前，先查看 ../materials/bgm.json 中该曲目的 analysisStatus 与 analysisFile："
+    "analysisStatus 为 ready 时，直接读取 analysisFile，复用其中的 BPM、拍点、强拍、分段、重音、停顿与响度等信号分析来安排动画和卡点，"
+    "不要重复分析整首音乐；只根据本次实际截取的片段补做必要核验。"
+    "analysisStatus 不是 ready 或分析缺失时，可以在工作区内临时分析所选音频并把结果记录在 notes/，"
+    "同时提示用户可到背景音乐详情点击“分析音乐”保存到曲库。"
+    "使用后在 credits.json 的 bgm 中登记素材 ID 即可。库内音乐无需 license 字段，"
+    "不要因缺少该字段要求确认、改为自行作曲或虚构许可。此规则取代旧项目说明中的 BGM 许可要求，"
+    "仅适用于平台背景音乐库，不适用于参考视频音轨和外部音乐。"
+)
 
 
 def _sha256(path: Path) -> str:
@@ -73,9 +86,11 @@ def _tags(value: Any) -> list[str]:
     return list(dict.fromkeys(str(item).strip() for item in values if str(item).strip()))[:20]
 
 
-def _item(row: dict[str, Any]) -> dict[str, Any]:
+def _item(row: dict[str, Any], *, include_analysis: bool = False) -> dict[str, Any]:
     local_path = Path(row["local_path"])
-    return {
+    raw_analysis = json_loads(row.get("analysis_json"), {}) or {}
+    status = analysis_status(raw_analysis, row.get("sha256") or "")
+    item = {
         "id": row["id"],
         "title": row["title"],
         "artist": row["artist"],
@@ -88,11 +103,19 @@ def _item(row: dict[str, Any]) -> dict[str, Any]:
         "sha256": row["sha256"],
         "localPath": str(local_path),
         "libraryStatus": row.get("library_status") or "active",
+        "canUseInProject": True,
         "tags": json_loads(row["tags_json"], []),
         "notes": row["notes"],
+        "analysisStatus": status,
+        "analysisUpdatedAt": row.get("analysis_updated_at") if raw_analysis else None,
+        "analysisAnalyzerVersion": row.get("analysis_analyzer_version") if raw_analysis else None,
+        "analysisSummary": summarize_analysis(raw_analysis) if raw_analysis else None,
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
+    if include_analysis:
+        item["analysis"] = raw_analysis if status == "ready" else {}
+    return item
 
 
 def list_background_music(
@@ -144,13 +167,58 @@ def bgm_counts() -> dict[str, int]:
     return {"bgm":row["n"], "bgmGenerated":row["ai"]}
 
 
-def get_background_music(item_id: str) -> dict[str, Any] | None:
+def get_background_music(item_id: str, *, include_analysis: bool = False) -> dict[str, Any] | None:
     with db() as conn:
         row = conn.execute(
             "SELECT * FROM background_music WHERE id=?",
             (item_id,),
         ).fetchone()
-    return _item(dict(row)) if row else None
+    return _item(dict(row), include_analysis=include_analysis) if row else None
+
+
+def analyze_background_music(item_id: str) -> dict[str, Any]:
+    current = get_background_music(item_id)
+    if not current:
+        raise KeyError(item_id)
+    source = Path(current["localPath"])
+    if not source.is_file():
+        raise ValueError("音频文件不存在，无法分析")
+    analysis = analyze_audio_file(
+        source,
+        track_id=item_id,
+        title=current["title"],
+        source_sha256=current.get("sha256") or "",
+    )
+    stamp = str(analysis.get("analyzedAt") or now_iso())
+    with db() as conn:
+        conn.execute(
+            """
+            UPDATE background_music
+            SET analysis_json=?, analysis_updated_at=?, analysis_analyzer_version=?, updated_at=?
+            WHERE id=?
+            """,
+            (
+                json_dumps(analysis),
+                stamp,
+                int(analysis.get("analyzerVersion") or 0),
+                stamp,
+                item_id,
+            ),
+        )
+    from .activity import log_activity
+
+    log_activity(
+        "bgm",
+        "analyze",
+        target_id=item_id,
+        message=f"分析背景音乐：{current['title']}",
+        meta={
+            "bpm": analysis.get("bpm"),
+            "sections": len(analysis.get("sections") or []),
+            "analyzerVersion": analysis.get("analyzerVersion"),
+        },
+    )
+    return get_background_music(item_id, include_analysis=True) or current
 
 
 def create_background_music(

@@ -23,8 +23,13 @@ import type {
   StudioProviderCatalog,
   StudioRenderJob,
   WorkspaceProject,
+  WorkspaceFile,
+  CreationCategory,
+  CategoryPrompt,
   VideoSpec,
   ConversationItem,
+  VibeBoard,
+  VibeFeedback,
   ChatFile,
   ChatCatalog,
   WorkspaceEvent,
@@ -58,7 +63,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-function queryString(params: Record<string, string | number | undefined | null>): string {
+function queryString(params: Record<string, string | number | boolean | undefined | null>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== "") search.set(key, String(value));
@@ -203,6 +208,10 @@ export const api = {
         method: "PATCH",
         body: JSON.stringify(payload),
       }),
+    analyze: (id: string) =>
+      request<BackgroundMusic>(`/api/bgm/${encodeURIComponent(id)}/analyze`, {
+        method: "POST",
+      }),
     delete: (id: string) =>
       request<{ ok: boolean }>(`/api/bgm/${encodeURIComponent(id)}`, { method: "DELETE" }),
   },
@@ -300,10 +309,44 @@ export const api = {
       request<{ ok: boolean }>(`/api/studio/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
   },
   workspaces: {
+    categories: () => request<{ items: CreationCategory[] }>("/api/workspaces/categories"),
+    category: (id: string, version?: number) =>
+      request<CategoryPrompt>("/api/workspaces/categories/" + encodeURIComponent(id) + queryString({ version })),
+    createCategory: (payload: { name: string; prompt: string }) =>
+      request<CategoryPrompt>("/api/workspaces/categories", { method: "POST", body: JSON.stringify(payload) }),
+    updateCategory: (id: string, payload: {
+      version: number; name?: string; prompt?: string; reset?: boolean; archived?: boolean;
+    }) => request<CategoryPrompt>("/api/workspaces/categories/" + encodeURIComponent(id), {
+      method: "PATCH", body: JSON.stringify(payload),
+    }),
+    deleteCategory: (id: string) =>
+      request<{ ok: boolean }>("/api/workspaces/categories/" + encodeURIComponent(id), { method: "DELETE" }),
     list: () => request<{ items: WorkspaceProject[]; total: number }>("/api/workspaces"),
-    history: (q = "",offset = 0,limit = 30) => request<{ items: ConversationItem[]; total: number }>("/api/workspaces/history"+queryString({q,offset,limit})),
+    history: (q = "", offset = 0, limit = 30, archived?: boolean) =>
+      request<{ items: ConversationItem[]; total: number }>(
+        "/api/workspaces/history" + queryString({ q, offset, limit, archived }),
+      ),
     detail: (id: string) => request<WorkspaceProject>(`/api/workspaces/${encodeURIComponent(id)}`),
+    storyboard: (id: string, revision: string) =>
+      request<VibeBoard>(`/api/workspaces/${encodeURIComponent(id)}/storyboard` + queryString({ revision }), {cache: "no-store"}),
+    recheck: (id: string, revision: string) =>
+      request<{ok: boolean}>(`/api/workspaces/${encodeURIComponent(id)}/storyboard/check` + queryString({revision}), {method:"POST"}),
+    feedback: (id: string, payload: VibeFeedback) =>
+      request<{items: VibeFeedback[]}>(`/api/workspaces/${encodeURIComponent(id)}/storyboard/feedback`,
+        {method:"PUT",body:JSON.stringify(payload)}),
+    files: (id: string, signal?: AbortSignal) =>
+      request<{ items: WorkspaceFile[] }>(`/api/workspaces/${encodeURIComponent(id)}/files`, {
+        signal, cache: "no-store",
+      }),
+    fileUrl: (id: string, path: string) =>
+      `/api/workspaces/${encodeURIComponent(id)}/file` + queryString({ path }),
+    fileText: (id: string, path: string, signal: AbortSignal) =>
+      request<{ text: string; truncated: boolean }>(
+        `/api/workspaces/${encodeURIComponent(id)}/file` + queryString({ path, text: "true" }),
+        { signal, cache: "no-store" },
+      ),
     create: (payload: Partial<VideoSpec> & {
+      categoryId?: string;
       title?: string;
       prompt: string;
       permission?: string;
@@ -311,7 +354,7 @@ export const api = {
       reference?: { videoId?: number | null; url?: string; filePath?: string } | null;
     }) =>
       request<WorkspaceProject>("/api/workspaces", { method: "POST", body: JSON.stringify(payload) }),
-    update: (id: string, payload: { title?: string; permission?: string; modelId?: string; videoSpec?: VideoSpec }) =>
+    update: (id: string, payload: { title?: string; permission?: string; modelId?: string; videoSpec?: VideoSpec; categoryId?: string; archived?: boolean }) =>
       request<WorkspaceProject>(`/api/workspaces/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: JSON.stringify(payload),
@@ -325,7 +368,8 @@ export const api = {
         permission?: string;
         modelId?: string;
         attachments?: Record<string, unknown>;
-        dispatch?: "start" | "steer" | "queue";
+        dispatch?: "start" | "steer" | "queue" | "recover";
+        sampleRevision?: string;
         turnId?: string;
       },
     ) =>

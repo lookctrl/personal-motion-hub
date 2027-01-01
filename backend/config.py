@@ -41,6 +41,7 @@ RENDERER_PUBLIC_DIR = RENDERER_DIR / "public"
 
 HOST = os.environ.get("PMH_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PMH_PORT", "4780"))
+VIBE_PROMPT_VERSION = 8
 
 REMOCN_COMMIT = "7a7e03f67858f1959d5d404eada792ccca212bd1"
 REMOCN_DOCS_URL = "https://remocn.dev"
@@ -116,4 +117,5 @@ ALL_DIRS = [
 
 def ensure_dirs() -> None:
     for directory in ALL_DIRS:
-        directory.mkdir(parents=True, exist_ok=True)
+        if not directory.is_dir():
+            directory.mkdir(parents=True, exist_ok=True)

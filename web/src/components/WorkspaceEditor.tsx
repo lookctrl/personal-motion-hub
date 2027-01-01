@@ -2,6 +2,7 @@ import { useActionDialog } from "./ActionDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
+  ArchiveRestore,
   Download,
   LoaderCircle,
   MousePointer2,
@@ -17,28 +18,52 @@ import { api, notifyDataChanged } from "../api";
 import type {
   ChatCatalog,
   ChatContext,
+  CreationCategory,
   WorkspaceEvent,
   WorkspaceProject,
   WorkspaceSettings,
 } from "../types";
 import { Composer, fresh, prepare, type Dispatch, type Draft } from "./CodexComposer";
+import { CategoryPicker, VIBE } from "./CreationCategories";
+import { VibeStudio } from "./VibeStudio";
 import { WorkspaceActions } from "./WorkspaceActions";
-import { Conversation, RequestCard } from "./CodexConversation";
+import { Conversation, RequestCard, type PendingMessage } from "./CodexConversation";
+import { CopyMessage, MessageTime } from "./MessageMeta";
 import { ReviewDialog, WorkspaceInspector, version, type InspectorTab } from "./WorkspaceInspector";
 import { useToast } from "./Toast";
 
 const ws = api.workspaces;
-const tabs: InspectorTab[] = ["预览", "产物", "署名", "变量", "版本"];
+const tabs: InspectorTab[] = ["预览", "分镜", "产物", "署名", "变量", "版本"];
 const errorText = (err: unknown) => (err instanceof Error ? err.message : "请求失败");
 const status = (s?: string) => s === "running" || s === "queued";
 type Project = WorkspaceProject;
 const draftFiles = new Map<string, File[]>();
 
-export function WorkspaceEditor({ id, settings }: { id: string; settings: WorkspaceSettings }) {
-  const [project, setProject] = useState<Project>();
+function savedDraft(data: Project) {
+  const context = data.events.filter((e) => e.type === "user.context").at(-1)?.payload as
+    ChatContext | undefined;
+  const draft = fresh(data.permission, data.modelId);
+  draft.message = data.turns.length ? "" : data.prompt;
+  draft.effort = context?.effort ?? "medium";
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("pmh-draft-" + data.id) || "null");
+    if (saved) Object.assign(draft, saved, { permission: data.permission, mode: "default", skills: [] });
+    draft.uploads = draftFiles.get(data.id) || [];
+  } catch {}
+  return draft;
+}
+
+export function WorkspaceEditor({ id, settings, categories, initial }: {
+  id: string; settings: WorkspaceSettings; categories: CreationCategory[];
+  initial?: { project: Project; draft?: Draft };
+}) {
+  const [openedFromSend] = useState(!!initial);
+  const [project, setProject] = useState<Project | undefined>(initial?.project);
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState<Draft>(() => fresh("auto"));
+  const [pending, setPending] = useState<(PendingMessage & { fromComposer: boolean; after: number })>();
+  const [draft, setDraft] = useState<Draft>(() =>
+    initial ? initial.draft || savedDraft(initial.project) : fresh("auto"));
   const update = (patch: Partial<Draft>) => setDraft((prev) => ({ ...prev, ...patch }));
   const [catalog, setCatalog] = useState<ChatCatalog>({ skills: [], files: [] });
   const [tab, setTab] = useState<InspectorTab>("预览");
@@ -51,7 +76,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
   const [editId, setEditId] = useState("");
   const [editText, setEditText] = useState("");
   const split = useRef<HTMLDivElement>(null);
-  const cursor = useRef(0);
+  const cursor = useRef(initial?.project.events.at(-1)?.id || 0);
   const playhead = useRef(0);
   const [pointMode, setPointMode] = useState(false);
   const [reload, setReload] = useState(0);
@@ -75,37 +100,30 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
   const url = project?.previewUrl;
   const origin = url ? new URL(url).origin : "";
 
-  const refresh = useCallback(
-    async (first = false) => {
-      const stamp = ++generation.current;
-      const data = await ws.detail(id);
-      if (stamp !== generation.current) return;
-      cursor.current = Math.max(cursor.current, data.events.at(-1)?.id || 0);
-      setProject((prev) => {
-        const newer = prev?.events.filter((e) => e.id > (data.events.at(-1)?.id || 0)) || [];
-        return newer.length ? { ...data, events: [...data.events, ...newer] } : data;
-      });
-      setFailure("");
-      if (first) {
-        const context = data.events.filter((e) => e.type === "user.context").at(-1)?.payload as
-          ChatContext | undefined;
-        const initial = fresh(data.permission, data.modelId);
-        initial.message = data.turns.length ? "" : data.prompt;
-        initial.mode = "default";
-        initial.effort = context?.effort ?? "medium";
-        try {
-          const saved = JSON.parse(sessionStorage.getItem("pmh-draft-" + id) || "null");
-          if (saved)
-            Object.assign(initial, saved, { permission: data.permission, mode: "default", skills: [] });
-          initial.uploads = draftFiles.get(id) || [];
-        } catch {}
-        setDraft(initial);
-      }
-    },
-    [id],
-  );
+  const applyProject = useCallback((data: Project) => {
+    if (data.archived) {
+      setPointMode(false);
+      setReview(false);
+    }
+    const latest = data.events.at(-1)?.id || 0;
+    cursor.current = Math.max(cursor.current, latest);
+    setProject((prev) => {
+      const newer = prev?.events.filter((e) => e.id > latest) || [];
+      return newer.length ? { ...data, events: [...data.events, ...newer] } : data;
+    });
+    setFailure("");
+  }, []);
+
+  const refresh = useCallback(async (first = false) => {
+    const stamp = ++generation.current;
+    const data = await ws.detail(id);
+    if (stamp !== generation.current) return;
+    applyProject(data);
+    if (first) setDraft(savedDraft(data));
+  }, [id, applyProject]);
 
   useEffect(() => {
+    if (openedFromSend) return;
     refresh(true).catch(async (err) => {
       if ((await ws.legacyProjects().catch(() => null))?.items.some((i) => i.id === id)) {
         navigate("/studio-legacy?project=" + id, { replace: true });
@@ -114,7 +132,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
     return () => {
       generation.current++;
     };
-  }, [refresh, id, navigate]);
+  }, [refresh, id, navigate, openedFromSend]);
 
   const loaded = !!project;
   useEffect(() => {
@@ -126,7 +144,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
     } catch {}
   }, [draft, id, loaded]);
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || project?.archived) return;
     let active = true;
     const load = () =>
       ws
@@ -141,7 +159,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
       active = false;
       clearTimeout(timer);
     };
-  }, [id, loaded, current, running, contextVersion]);
+  }, [id, loaded, current, running, contextVersion, project?.archived]);
   useEffect(() => {
     if (!loaded) return;
     let alive = true,
@@ -323,21 +341,58 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
       </div>
     );
   const p = project;
+  const autoDuration = categories.find((item) => item.id === p.categoryId)?.autoDuration;
+  const previousFilm = p.videoSpec.durationMode === "auto" && autoDuration && p.durationSeconds != null &&
+    p.durationSeconds < autoDuration.min && !p.sampleSeconds
+    ? final ?? p.renders.find((r) => r.kind === "final" && r.status === "succeeded" && r.videoUrl)
+    : undefined;
   const last = p.turns.at(-1);
-  const blocked = busy || running;
+  const blocked = busy || running || p.archived;
   const disabled = blocked || rendering;
-  async function send(dispatch: Dispatch) {
-    if (busy || capturing) return;
-    await act(async () => {
-      const payload = await prepare(id, draft, p.currentRevision, settings.agent, catalog.models);
-      await ws.startTurn(id, { ...payload, dispatch, turnId: last?.id });
-      setDraft({
-        ...fresh(draft.permission, draft.modelId),
-        mode: draft.mode,
-        effort: payload.attachments.effort,
-      });
-      setVideo(false);
+  const building = p.production?.state === "building";
+  const pane = tab === "分镜" && p.categoryId !== VIBE ? "预览" : tab;
+  function appendDraft(text: string) {
+    setDraft(old => ({...old, message: [old.message, text].filter(Boolean).join("\n")}));
+    setWide(false);
+    requestAnimationFrame(() => split.current?.querySelector<HTMLTextAreaElement>(".deep-composer textarea")?.focus());
+    toast("已添加到草稿", "success");
+  }
+  async function send(dispatch: Dispatch, action?: "recover" | "confirm") {
+    if (busy || capturing || p.archived) return;
+    const empty = { ...fresh(draft.permission, draft.modelId), effort: draft.effort };
+    const outgoing = action ? {
+      ...empty,
+      message: action === "confirm" ? "确认样片，按当前方向继续制作完整视频。" : "继续上次中断的任务，保留已有进度。",
+    } : draft;
+    setBusy(true);
+    generation.current++;
+    if (dispatch === "start") setPending({
+      message: outgoing.message.trim() || "请结合附件和批注继续。",
+      files: [...outgoing.uploads, ...outgoing.attachments].map((f) => f.name),
+      status: outgoing.uploads.length ? "正在上传附件" : last?.streamDisconnected ? "正在重新连接 Codex" : "正在发送消息",
+      fromComposer: !action, after: last?.seq || 0,
+      since: Date.now(),
     });
+    try {
+      const payload = await prepare(id, outgoing, p.currentRevision, settings.agent, catalog.models);
+      if (outgoing.uploads.length) setPending((prev) => prev && { ...prev, status: "正在发送消息" });
+      const next = await ws.startTurn(id, {
+        ...payload, dispatch: action === "recover" ? "recover" : dispatch, turnId: last?.id,
+        ...(action === "confirm" ? { sampleRevision: p.currentRevision } : {}),
+      });
+      generation.current++;
+      applyProject(next);
+      if (cursor.current > (next.events.at(-1)?.id || 0))
+        void refresh().catch((err) => setFailure(errorText(err)));
+      if (!action) setDraft({ ...empty, effort: payload.attachments.effort });
+      setVideo(false);
+      notifyDataChanged();
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setPending(undefined);
+      setBusy(false);
+    }
   }
   async function addFrame(url: string, name: string) {
     setCapturing(true);
@@ -360,25 +415,29 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
     localStorage.setItem("pmh-preview-width", String(value));
   }
   return (
-    <div className={"ws codex-editor" + (wide ? " wide" : "")}>
+    <div className={"ws codex-editor" + (wide ? " wide" : "") + (openedFromSend ? " chat-opened" : "")}>
       <header className="chat-header">
-        <WorkspaceActions current={id} />
-        <button
-          className="ws-title"
-          title="修改项目名称"
-          disabled={blocked}
-          onClick={async () => {
-            const title = await requestText({
-              title: "修改项目名称",
-              initialValue: p.title,
-              maxLength: 120,
-              action: "保存",
-            });
-            if (title && title !== p.title) void act(() => ws.update(id, { title }));
-          }}
-        >
-          {p.title}
-        </button>
+        <WorkspaceActions current={id} currentArchived={p.archived} busy={busy || capturing} />
+        {p.archived ? (
+          <strong className="ws-title" title={p.title}>{p.title}</strong>
+        ) : (
+          <button
+            className="ws-title"
+            title="修改项目名称"
+            disabled={blocked}
+            onClick={async () => {
+              const title = await requestText({
+                title: "修改项目名称",
+                initialValue: p.title,
+                maxLength: 120,
+                action: "保存",
+              });
+              if (title && title !== p.title) void act(() => ws.update(id, { title }));
+            }}
+          >
+            {p.title}
+          </button>
+        )}
         <div className="ws-spacer" />
         {failure && <span className="ws-alert">{failure}</span>}
         {approved && (
@@ -386,7 +445,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
             已收录
           </Link>
         )}
-        {rendering ? (
+        {p.archived ? null : rendering ? (
           <button
             className="btn secondary"
             disabled={busy}
@@ -394,10 +453,25 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
           >
             取消渲染
           </button>
+        ) : p.sampleSeconds ? (
+          <button
+            className="btn primary"
+            disabled={blocked || !!p.specError || p.durationPending || !settings.agent.executable}
+            title={p.specError || "保留样片方向，继续完成整片"}
+            onClick={() => send("start", "confirm")}
+          >
+            确认样片并继续
+          </button>
+        ) : building ? (
+          <button className="btn secondary" title={p.production?.reason}
+            disabled={blocked} onClick={() => {
+              setOpen(true);
+              setTab("分镜");
+            }}>查看未完成镜头</button>
         ) : (
           <button
             className="btn secondary"
-            disabled={blocked || !!p.specError || p.durationPending}
+            disabled={blocked || !!p.specError || p.durationPending || !!(p.production && (p.starterPreview || p.production.state === "checking"))}
             title={p.specError || (p.durationPending ? "待 Agent 确定时长后可渲染" : "渲染成片")}
             onClick={() =>
               act(async () => {
@@ -420,11 +494,11 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
             <Download size={15} />
           </a>
         )}
-        {!approved && (
+        {!p.archived && !approved && !p.sampleSeconds && (
           <button
             className="btn primary"
-            disabled={!final || disabled}
-            title={final ? "检查成片、署名和转正清单" : "请先渲染当前版本"}
+            disabled={!final || disabled || !!p.specError || building}
+            title={p.specError || (final ? "检查成片、署名和转正清单" : "请先渲染当前版本")}
             onClick={() => setReview(true)}
           >
             {p.workId ? "更新作品" : "确认满意并收录"}
@@ -452,6 +526,8 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
           <Conversation
             p={p}
             disabled={disabled}
+            pending={pending?.after === (last?.seq || 0) ? pending : undefined}
+            reconnect={() => void send("start", "recover")}
             reply={(message) => update({ message: draft.message + message, mode: "default" })}
             branch={(turn) =>
               act(async () => {
@@ -460,7 +536,19 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
               })
             }
           />
-          <div className="chat-bottom">
+          {p.archived ? (
+            <div className="chat-archived">
+              <span>对话已归档</span>
+              <button
+                className="btn secondary tiny"
+                disabled={busy}
+                onClick={() => act(() => ws.update(id, { archived: false }))}
+              >
+                <ArchiveRestore size={14} />
+                恢复对话
+              </button>
+            </div>
+          ) : <div className="chat-bottom">
             <div className="chat-requests">
               {p.pendingApprovals.map((a) => (
                 <RequestCard
@@ -500,6 +588,8 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
                     ) : (
                       <>
                         <span title={q.message}>{q.message}</span>
+                        <MessageTime at={q.createdAt} label="排队时间" />
+                        <CopyMessage text={q.message} label="复制排队消息" />
                         <button
                           disabled={busy}
                           className="btn tiny secondary"
@@ -535,6 +625,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
             )}
             <Composer
               videoSpec={p.videoSpec}
+              autoDuration={autoDuration}
               specLocked={rendering}
               saveSpec={async (videoSpec) => {
                 if (disabled) return;
@@ -555,7 +646,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
                   setBusy(false);
                 }
               }}
-              draft={draft}
+              draft={pending?.fromComposer ? { ...fresh(draft.permission, draft.modelId), effort: draft.effort } : draft}
               update={update}
               project={p}
               agent={settings.agent}
@@ -566,12 +657,18 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
               stop={() => last && act(() => ws.cancelTurn(id, last.id))}
             />
             <div className="ws-line chat-foot">
+              <CategoryPicker
+                items={categories}
+                value={p.categoryId}
+                disabled={blocked}
+                onChange={(categoryId) => act(() => ws.update(id, { categoryId }))}
+              />
               <small title={[p.workspacePath, ...(catalog.servers || [])].join("\n")}>
-                {online ? "本机 Codex" : "正在重连…"}
+                {online ? "本机 Codex" : "正在连接工作台…"}
                 {catalog.servers?.length ? " · " + catalog.servers.length + " MCP" : ""}
               </small>
             </div>
-          </div>
+          </div>}
         </section>
         {open && (
           <>
@@ -596,11 +693,11 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
             />
             <aside className="ws-panel chat-preview">
               <div className="chat-tabs" role="tablist" aria-label="项目详情">
-                {tabs.map((name) => (
+                {tabs.filter(name => name !== "分镜" || p.categoryId === VIBE).map((name) => (
                   <button
                     key={name}
                     role="tab"
-                    aria-selected={tab === name}
+                    aria-selected={pane === name}
                     onClick={() => {
                       setTab(name);
                       setPointMode(false);
@@ -619,10 +716,17 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
                   {wide ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                 </button>
               </div>
-              {tab === "预览" ? (
+              {pane === "分镜" ? (
+                <VibeStudio key={p.currentRevision} project={p} disabled={busy || p.archived} append={appendDraft} />
+              ) : pane === "预览" ? (
                 <section className="ws-panel ws-center">
                   <div className="ws-line ws-head">
-                    <small>{video && final ? "MP4" : version(p.currentRevision)}</small>
+                    <small>
+                      {video && final ? "MP4" : version(p.currentRevision)}
+                      {!video && p.starterPreview ? " · 初始模板" : ""}
+                      {p.sampleSeconds ? " · 样片 0–" + p.sampleSeconds + "s" : ""}
+                      {building ? " · 整片制作中" : p.production?.state === "review" ? " · 可审片" : ""}
+                    </small>
                     <div className="ws-bar">
                       {final && (
                         <button
@@ -635,7 +739,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
                           {video ? "返回预览" : "查看成片"}
                         </button>
                       )}
-                      {!video && (
+                      {!video && !p.archived && (
                         <>
                           <button
                             className="chat-icon"
@@ -655,19 +759,21 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
                             <MousePointer2 size={13} />
                             {pointMode ? "取消点选" : "点选"}
                           </button>
-                          <button
-                            className="icon-button ghost tiny"
-                            aria-label="刷新预览"
-                            title="刷新预览"
-                            onClick={() => {
-                              setReload(reload + 1);
-                              setReady(false);
-                              void refresh().catch((err) => toast(errorText(err), "error"));
-                            }}
-                          >
-                            <RefreshCw size={14} />
-                          </button>
                         </>
+                      )}
+                      {!video && (
+                        <button
+                          className="icon-button ghost tiny"
+                          aria-label="刷新预览"
+                          title="刷新预览"
+                          onClick={() => {
+                            setReload(reload + 1);
+                            setReady(false);
+                            void refresh().catch((err) => toast(errorText(err), "error"));
+                          }}
+                        >
+                          <RefreshCw size={14} />
+                        </button>
                       )}
                     </div>
                   </div>
@@ -694,7 +800,7 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
                     <small>
                       {p.width} × {p.height} · {p.fps} fps
                       {p.videoSpec.durationMode === "auto" ? " · 智能时长" : ""}
-                      {p.durationSeconds != null ? " · " + p.durationSeconds + "s" : ""}
+                      {p.durationSeconds != null ? " · " + Number(p.durationSeconds.toFixed(3)) + "s" : ""}
                     </small>
                     {rendering ? (
                       <span>
@@ -716,7 +822,17 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
                     )}
                   </div>
                   {rendering && <progress value={render?.progress || 0} max={1} />}
-                  {p.specError && (
+                  {building && <div className="ws-alert ws-render-error">{p.production?.reason}</div>}
+                  {p.specError && previousFilm && autoDuration ? (
+                    <div className="ws-muted ws-render-error">
+                      <div className="ws-bar chat-previous-film">
+                        <span>{version(previousFilm.revisionId)} 成片已保留</span>
+                        <a href={previousFilm.videoUrl!} target="_blank" rel="noreferrer">查看</a>
+                        <a href={previousFilm.videoUrl!} download={p.title + "-" + version(previousFilm.revisionId) + ".mp4"}>下载</a>
+                      </div>
+                      重新渲染需满足智能时长下限 {autoDuration.min} 秒，或改用固定时长。
+                    </div>
+                  ) : p.specError && (
                     <p role="alert" className="ws-alert ws-render-error">
                       {p.specError}
                     </p>
@@ -730,8 +846,18 @@ export function WorkspaceEditor({ id, settings }: { id: string; settings: Worksp
                   project={p}
                   disabled={disabled}
                   act={act}
-                  tab={tab}
+                  tab={pane}
                   onFrame={addFrame}
+                  onReference={(path) => {
+                    if (busy) return;
+                    if (draft.files.length >= 20 && !draft.files.includes(path)) {
+                      toast("每条消息最多引用 20 个文件", "error");
+                      return;
+                    }
+                    update({ files: [...new Set([...draft.files, path])] });
+                    setWide(false);
+                    requestAnimationFrame(() => split.current?.querySelector<HTMLTextAreaElement>(".deep-composer textarea")?.focus());
+                  }}
                 />
               )}
             </aside>
